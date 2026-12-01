@@ -6,7 +6,8 @@ from pathlib import Path
 from project_paths import install_path, POLICIES, require_execution, add_native_transport_argument, require_native_pc
 from policy_integrity import read_policy
 BASE=install_path('gf2')
-ROOT=Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 VERSION='v2.8.4'
 SUPP=read_policy('gf2_breakthrough_plan.json')
 TASKS=SUPP['entries']

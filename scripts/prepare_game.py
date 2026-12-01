@@ -3,7 +3,8 @@ import argparse, json, os, subprocess, time
 from pathlib import Path
 from project_paths import configured_path, config_path, install_path, require_execution, select_transport, supervised_mumu_handoff, add_native_transport_argument, is_loopback_adb_serial
 from runner import read_json, load_config, preflight, call, screenshot, game_day, exclusive_lock
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 
 def processes():
     shell = Path(os.environ.get('SystemRoot', 'C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'

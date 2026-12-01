@@ -59,6 +59,90 @@ class MuMuDailyTests(unittest.TestCase):
                         self.now + dt.timedelta(seconds=seconds),
                         authorize=lambda _: None, bind=lambda _: self.binding)
 
+    def install_completion_receipts(self, items=None, *, facts=None):
+        # Synthetic, sealed receipts only. No application API, host, or ADB.
+        for item in items if items is not None else (*m.GF2_DAILY_REQUIRED, *m.GF2_WEEKLY_CHECKS):
+            f = dict.fromkeys(m.item_checks("gf2", item)[1].split(), True)
+            if item == "daily-rewards":
+                f.update(activity=90, activity_goal=80, claimed_tiers=[20, 40, 60, 80])
+            f.update((facts or {}).get(item, {}))
+            path = m.path_for(self.root, "gf2", item, self.now)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            m.save(path, {
+                "schema": 1, "game": "gf2", "item": item, "period": m.period(item, self.now),
+                "status": "observed_already_done",
+                "observation": {"binding": self.binding, "package": m.PACKAGES["gf2"],
+                                "maa_version": m.VERSIONS["gf2"], "at": self.now.isoformat(),
+                                "screens": {"primary": self.frame(self.now)}, "facts": f},
+            })
+
+    def completion(self, when=None):
+        return m.gf2_daily_completion(self.root, when or self.now, bind=lambda _: self.binding)
+
+    def test_completion_under_80_or_unclaimed_tier_fails_even_with_true_flags(self):
+        for f in ({"activity": 70}, {"claimed_tiers": [20, 40, 60]}, {"claimed_tiers": [20, 40, 60, 60]},
+                  {"activity_goal": 70}):
+            with self.subTest(f=f):
+                self.install_completion_receipts(facts={"daily-rewards": f})
+                result = self.completion()
+                self.assertEqual(result["blocked_items"], ["daily-rewards"])
+                self.assertIsNone(result["daily_rewards"])
+
+    def test_completion_full_success_and_current_receipts_only(self):
+        self.install_completion_receipts()
+        result = self.completion()
+        self.assertTrue(result["verified_complete"])
+        self.assertEqual(result["daily_rewards"], {"activity": 90, "goal": 80, "claimed_tiers": [20, 40, 60, 80]})
+        self.assertFalse(result["game_action_performed"])
+        self.assertFalse(self.completion(self.now + dt.timedelta(days=1))["verified_complete"])
+
+    def test_completion_missing_item_in_flight_and_old_weekly_ineligible(self):
+        self.install_completion_receipts()
+        path = m.path_for(self.root, "gf2", "dispatch-weekly-25", self.now)
+        record = m.read_json(path)
+        record.update(status="observed_ineligible", reason="tier_not_yet_unlocked")
+        record["observation"]["facts"]["exact_ineligibility_visually_confirmed"] = True
+        m.save(path, record)
+        result = self.completion()
+        self.assertTrue(result["verified_complete"])
+        self.assertIn("dispatch-weekly-25", result["ineligible_reviewed"])
+        self.assertIn("dispatch-weekly-25", self.completion(self.now + dt.timedelta(days=1))["blocked_items"])
+        m.path_for(self.root, "gf2", "cooking", self.now).unlink()
+        result = self.completion()
+        self.assertFalse(result["verified_complete"])
+        self.assertEqual(result["next_review"], "cooking")
+
+    def test_completion_unknown_and_altered_evidence_do_not_pass(self):
+        self.install_completion_receipts()
+        path = m.path_for(self.root, "gf2", "tea", self.now)
+        record = m.read_json(path)
+        record.update(status="unknown")
+        m.save(path, record)
+        tampered = m.read_json(m.path_for(self.root, "gf2", "daily-free-box", self.now))
+        Path(tampered["observation"]["screens"]["primary"]["path"]).write_bytes(b"wrong")
+        result = self.completion()
+        self.assertEqual(result["unresolved_attempts"], ["tea"])
+        self.assertEqual(result["blocked_items"], ["daily-free-box", "tea"])
+
+    def test_completion_cli_returns_nonzero_for_partial(self):
+        with patch.object(m, "ROOT", self.root), patch.object(m, "binding", return_value=self.binding), patch("builtins.print"):
+            self.assertEqual(m.main(["verify-complete", "--game", "gf2"]), 2)
+
+    def test_harvest_ready_flower_is_only_ineligible_with_visible_proof(self):
+        reason = "mature_existing_flower_not_waterable"
+        f = dict(flower_name="\u7d2b\u9633\u82b1", bloom_value=90, bloom_goal=90,
+                 visible_status="\u53ef\u6536\u83b7", water_control="disabled",
+                 garden_tooltip_reviewed=True, no_plant_mutation=True)
+        for wrong in ({"bloom_value": 89}, {"water_control": "enabled"},
+                      {"garden_tooltip_reviewed": False}, {"no_plant_mutation": False}):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(m.Blocked, "mature flower"):
+                self.call("watering", "observe", dict(self.review("watering", **(f | wrong)),
+                                                       observation="ineligible", reason=reason))
+        result = self.call("watering", "observe", dict(self.review("watering", **f),
+                                                        observation="ineligible", reason=reason))
+        self.assertEqual(result["status"], "observed_ineligible")
+        self.assertIn("watering", self.completion()["ineligible_reviewed"])
+
     def test_route_and_eligibility(self):
         self.assertFalse(m.route("gf2")["native_fallback"])
         self.assertFalse(m.route("gf2")["automatic_game_input"])

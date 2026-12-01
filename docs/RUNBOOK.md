@@ -1,5 +1,7 @@
 # 运行说明
 
+跨游戏的统一入口、共享账本路径和迁移步骤见 [Daily Automation](DAILY-AUTOMATION.md)。
+
 默认路线请先读 [MuMu 三游戏固定清单](MUMU-DAILY.md) 和 [证据命令](MUMU-EVIDENCE.md)。下文说明已有阶段和审计；少前2与终末地的 Win32 命令是显式 PC 旧路径，MuMu 阻塞时不要运行。
 
 ## 通用准备

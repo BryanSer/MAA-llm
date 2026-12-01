@@ -2,7 +2,8 @@
 from pathlib import Path
 import gf2_supervised_daily as journal
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 PRODUCT = "每日补给箱"
 
 

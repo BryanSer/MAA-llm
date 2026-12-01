@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import gf2_supervised_daily as j
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 PINS = {"resource/base/pipeline/public/PublicAreaDailyTasks/dispatchCenter.json":
         "f42a40c3c433c84e1fcd1cbd7ab22f92c43152944700d76339cfd8078723e4a3"}
 TIERS = (5, 10, 15, 25)

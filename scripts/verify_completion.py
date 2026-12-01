@@ -5,7 +5,8 @@ from daily_audit import audit, identity
 from project_paths import configured_path, config_path, install_path
 from runner import game_day, read_json, load_config
 
-ROOT=Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 def require_coverage(game):
     report=audit(game_day(),ROOT)
     blocked=[r['stage'] for r in report['stages'] if r['game']==game and not r['stage'].endswith('.cleanup') and r['status']!='recorded_verified']

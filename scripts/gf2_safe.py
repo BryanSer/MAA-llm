@@ -5,7 +5,8 @@ import argparse,ctypes,datetime,json,os,struct,subprocess,time,uuid,zlib
 from pathlib import Path
 from project_paths import install_path, POLICIES, require_execution, add_native_transport_argument, require_native_pc
 BASE=install_path('gf2')
-ROOT=Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 VERSION='v2.8.4'
 TASKS=['PrepareDailyTasks','PublicAreaDailyTasks','ClaimRewardTasks']
 DISABLED=['使用完接入密钥(体力药水)','商城免费每日补给箱购买','DispatchCenter-mysteryBox','开始动态招募祝福任务','开始巡录任务','边界推进委托领取','领取班组奖励']

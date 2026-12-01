@@ -10,11 +10,11 @@ from gf2_zero_stamina import (
     HERO_BRANCH_SCOPE, HERO_SCOPE, MATERIAL_SCOPE, MODES, QUOTAS, RESULT, SCOPE, activity_review, key_format, scope_key,
 )
 from ark_recruit_refill import review_skip as recruit_refill_skip, review_slot as recruit_refill_review, slot_number
-from project_paths import config_path, require_execution
+from project_paths import config_path, require_execution, runtime_root
 from runner import exclusive_lock, read_json
 from supervised_evidence import Blocked, contained, image_size, integer, need, save, seal, sha, stamp
 
-ROOT = Path(__file__).resolve().parent
+ROOT = runtime_root()
 TZ = dt.timezone(dt.timedelta(hours=8))
 PACKAGES = {"arknights": "com.hypergryph.arknights", "gf2": "com.Sunborn.SnqxExilium",
             "endfield": "com.hypergryph.endfield"}
@@ -124,7 +124,7 @@ SKIP = {
     "dispatch-redispatch": {"teams_already_in_progress"},
     "squad-duty-supply": {"no_matching_eligible_supply"},
     "tea": {"not_yet_available"},
-    "watering": {"no_existing_flower"},
+    "watering": {"no_existing_flower", "mature_existing_flower_not_waterable"},
     "cooking": {"no_eligible_free_recipe"},
     "breakthrough-sweep": {"no_eligible_resource", "stage_unavailable"},
     **{f"dispatch-weekly-{tier}": {"tier_not_yet_unlocked"} for tier in (5, 10, 15, 25)},
@@ -225,6 +225,107 @@ def reported_state(root, game, now):
             row = {"id": item, "period": period(item, now), "status": "blocked_invalid_receipt"}
         rows.append(row)
     return {**route(game), "day": game_day(now), "items": rows}
+
+
+
+GF2_DAILY_REQUIRED = (
+    "daily-free-box", "dispatch-stored-puzzle", "dispatch-production",
+    "breakthrough-sweep", "squad-duty", "squad-daily-supply", "squad-duty-supply",
+    "dispatch-collect", "dispatch-redispatch", "tea", "cooking", "watering",
+    "commission-rest-rewards", "daily-rewards",
+)
+GF2_WEEKLY_CHECKS = ("weekly-free-box", *(f"dispatch-weekly-{n}" for n in (5, 10, 15, 25)))
+GF2_ACTIVITY_GOAL = 80
+GF2_DAILY_REWARD_TIERS = (20, 40, 60, 80)
+
+
+def gf2_reward_result(facts):
+    activity, goal, tiers = (facts.get(k) for k in ("activity", "activity_goal", "claimed_tiers"))
+    need(integer(activity, GF2_ACTIVITY_GOAL) and type(goal) is int and goal == GF2_ACTIVITY_GOAL,
+         "GF2 daily activity must visibly reach the 80-point target")
+    need(isinstance(tiers, list) and all(type(n) is int for n in tiers) and
+         sorted(tiers) == list(GF2_DAILY_REWARD_TIERS),
+         "GF2 daily reward tiers 20, 40, 60 and 80 must each be visibly claimed")
+    return {"activity": activity, "goal": goal, "claimed_tiers": sorted(tiers)}
+
+
+def gf2_mature_flower_skip(facts):
+    """A harvest-ready existing flower cannot be watered; this never authorizes harvest."""
+    value, goal = facts.get("bloom_value"), facts.get("bloom_goal")
+    need(isinstance(facts.get("flower_name"), str) and bool(facts["flower_name"].strip()) and
+         integer(value, 1) and type(goal) is int and value == goal and
+         facts.get("visible_status") == "\u53ef\u6536\u83b7" and
+         facts.get("water_control") in {"absent", "disabled"} and
+         facts.get("garden_tooltip_reviewed") is True and facts.get("no_plant_mutation") is True,
+         "current named mature flower tooltip and unavailable water control are required")
+
+
+def gf2_daily_completion(root, now, *, bind=None):
+    """Aggregate independently reviewed MuMu records; never access or mutate the game."""
+    bound = (bind or binding)("gf2")
+    day = game_day(now)
+    rows, blockers, follow_up, pending = [], [], [], []
+    reward_progress = None
+    required = (*GF2_DAILY_REQUIRED, *GF2_WEEKLY_CHECKS)
+    for item in current_items(root, "gf2", now):
+        required_item = item in required
+        row = {"id": item, "period": period(item, now), "required": required_item,
+               "status": "unreviewed"}
+        try:
+            record = load_record(root, "gf2", item, now)
+            if record is not None:
+                status = row["status"] = record["status"]
+                if status in ("reserved", "unknown"):
+                    pending.append(item)
+                if required_item and status in ("verified", "observed_already_done", "observed_ineligible"):
+                    view = record["after" if status == "verified" else "observation"]
+                    need(view["binding"] == bound and view["package"] == PACKAGES["gf2"]
+                         and view["maa_version"] == VERSIONS["gf2"], "receipt guest/version mismatch")
+                    seen = stamp(view["at"])
+                    need(seen <= now and period(item, seen) == row["period"],
+                         "receipt outside current period")
+                    need(isinstance(view["screens"], dict) and "primary" in view["screens"],
+                         "missing supervised primary after-frame")
+                    for shot in view["screens"].values():
+                        evidence(root, shot, seen)
+                        need(period(item, stamp(shot["captured_at"])) == row["period"],
+                             "screenshot outside current period")
+                    facts = view["facts"]
+                    if status == "observed_ineligible":
+                        reason = record.get("reason")
+                        need(reason in SKIP.get(item, ()) and game_day(seen) == day,
+                             "ineligibility must be observed today for a recognized reason")
+                        all_true(facts, "exact_ineligibility_visually_confirmed")
+                        if item == "watering" and reason == "mature_existing_flower_not_waterable":
+                            gf2_mature_flower_skip(facts)
+                        row["reason"] = reason
+                        # A temporary inability to do a core action is not completion.
+                        if reason in {"would_overflow", "stage_unavailable", "no_eligible_free_recipe"}:
+                            blockers.append(item)
+                        else:
+                            follow_up.append(item)
+                    else:
+                        all_true(facts, item_checks("gf2", item)[1])
+                        if item == "daily-rewards":
+                            reward_progress = gf2_reward_result(facts)
+        except (Blocked, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            row.update(status="blocked_invalid_receipt", reason=str(exc))
+            if not required_item:
+                pending.append(item)
+        if required_item and row["status"] not in ("verified", "observed_already_done", "observed_ineligible"):
+            blockers.append(item)
+        rows.append(row)
+    # List missing work in the safe order used by the supervised daily route.
+    blocked = [item for item in required if item in blockers or item in pending]
+    blocked += [item for item in pending if item not in required]
+    return {"game": "gf2", "day": day, "transport": "mumu",
+            "verification": "supervised_recorded_evidence_only",
+            "status": "verified_complete" if not blocked else "partial",
+            "verified_complete": not blocked, "daily_rewards": reward_progress,
+            "blocked_items": blocked, "unresolved_attempts": pending,
+            "next_review": blocked[0] if blocked else None,
+            "ineligible_reviewed": follow_up,
+            "items": rows, "game_action_performed": False, "auto_replay": False}
 
 
 def binding(game):
@@ -442,6 +543,8 @@ def specific_review(item, stage, data, record):
             if before:
                 need(f["paid_balance"] == before["paid_balance"] and "reward" in data["screens"],
                      "balance changed or reward overlay evidence missing")
+    if item == "daily-rewards" and data.get("package") == PACKAGES["gf2"] and stage != "reserve":
+        gf2_reward_result(f)
     if item.startswith("dispatch-weekly-"):
         need(type(f.get("tier")) is int and f["tier"] == int(item.rsplit("-", 1)[-1]),
              "wrong weekly dispatch tier")
@@ -546,6 +649,8 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
                          and facts.get("regular_first_free_unavailable_verified") is True
                          and facts.get("standard_recipe_next_absent_verified") is True,
                          "must review actual standard recipes; other tabs or the read-only archive are not proof")
+                if item == "watering" and review["reason"] == "mature_existing_flower_not_waterable":
+                    gf2_mature_flower_skip(facts)
                 status = "observed_ineligible"
             data = {"schema": 1, "game": game, "item": item, "period": period(item, now),
                     "status": status, "observation": obs, "history": previous.get("history", []) if previous else []}
@@ -562,7 +667,7 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "status", "activity-key", "reserve", "verify", "observe", "mark-unknown"))
+    parser.add_argument("action", choices=("plan", "status", "verify-complete", "activity-key", "reserve", "verify", "observe", "mark-unknown"))
     parser.add_argument("--game", choices=PACKAGES, required=True)
     parser.add_argument("--item")
     parser.add_argument("--review", type=Path)
@@ -574,6 +679,12 @@ def main(argv=None):
             result = route(args.game)
         elif args.action == "status":
             result = reported_state(ROOT, args.game, now)
+        elif args.action == "verify-complete":
+            need(args.game == "gf2" and not (args.item or args.review or args.reason),
+                 "verify-complete reads the current GF2 journal; no input/review arguments")
+            result = gf2_daily_completion(ROOT, now)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0 if result["verified_complete"] else 2
         elif args.action == "activity-key":
             need(args.game == "gf2" and args.review, "GF2 activity scope JSON is required")
             result = {"item": scope_key(read_json(args.review)), "game_action_performed": False}

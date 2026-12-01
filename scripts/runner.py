@@ -14,7 +14,8 @@ import time
 import uuid
 
 from project_paths import config_path, require_execution, resolve_user_path
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 

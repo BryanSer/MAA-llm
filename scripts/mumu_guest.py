@@ -11,11 +11,11 @@ import time
 import uuid
 import zlib
 
-from project_paths import config_path, require_execution, resolve_user_path
+from project_paths import config_path, require_execution, resolve_user_path, runtime_root
 from runner import exclusive_lock
 from supervised_evidence import Blocked, contained, need, seal, sha, stamp, save
 
-ROOT = Path(__file__).resolve().parent
+ROOT = runtime_root()
 PACKAGES = {"arknights": "com.hypergryph.arknights", "gf2": "com.Sunborn.SnqxExilium"}
 TTL = 60
 UP_TO = 24 * 1024 * 1024
@@ -31,6 +31,43 @@ def load(path):
 
 
 DARK_GLYPH = "dark-glyph"
+TITLE_TEXT = "gf2-title-text"
+TITLE_RECT = (895, 887, 1025, 938)
+COMMISSION_TEXT = "gf2-commission-text"
+COMMISSION_RECT = (1210, 981, 1297, 1031)
+# Two exact glyph masks from reviewed, unobstructed home captures. Do not
+# substitute OCR alone: the dimmed label is still readable under a modal.
+COMMISSION_SHAPES = frozenset({
+    "fa54cb080251269d18c76c9bf9e29f8355bde51c8f528d908821c5f4f7f552dd",
+    "97493faa3e003650c6d524e77f761750c2b5002b77a5f84d1253c5f3825f29bb",
+})
+FIXED_TEXT = {TITLE_TEXT: (TITLE_RECT, (961, 913)), COMMISSION_TEXT: (COMMISSION_RECT, (1254, 1002))}
+
+
+def commission_text(width, height, lumas):
+    """Exactly the captured foreground mask of the home 委托 text, never raw background."""
+    core = {i for i, v in enumerate(lumas) if v >= 195}
+    digest = hashlib.sha256(b"".join(struct.pack(">I", i) for i in sorted(core))).hexdigest()
+    need((width, height) == (87, 50) and len(core) == 380 and digest in COMMISSION_SHAPES,
+         "reviewed home commission text mask did not match")
+    xs, ys = [i % width for i in core], [i // width for i in core]
+    return {"pixels": core, "box": (min(xs), min(ys), max(xs), max(ys)),
+            "center": (sum(xs)/len(xs), sum(ys)/len(ys)), "digest": digest}
+
+
+def title_text(width, height, lumas):
+    """White multi-character title label on its dark, animated strip."""
+    core = {i for i, v in enumerate(lumas) if v >= 221}
+    area = width * height
+    need(area // 18 <= len(core) <= area // 3 and
+         sum(v <= 150 for v in lumas) >= area // 3, "title text is not a distinct bright control")
+    xs, ys = [i % width for i in core], [i // width for i in core]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    need(2 <= box[0] <= 15 and width - 17 <= box[2] <= width - 3
+         and 3 <= box[1] < box[3] <= height - 4 and 18 <= box[3] - box[1] <= 34,
+         "title text bounds differ from the reviewed control")
+    digest = hashlib.sha256(b"".join(struct.pack(">I", i) for i in sorted(core))).hexdigest()
+    return {"pixels": core, "box": box, "center": (sum(xs)/len(xs), sum(ys)/len(ys)), "digest": digest}
 
 
 def dark_glyph(width, height, lumas):
@@ -117,7 +154,7 @@ def checked_png(data, anchor=None, profile="exact"):
     anchor_digest = None
     anchor_pixels = set()
     anchor_lumas = []
-    need(profile in ("exact",DARK_GLYPH) and (profile=="exact" or anchor is not None),
+    need(profile in ("exact",DARK_GLYPH,*FIXED_TEXT) and (profile=="exact" or anchor is not None),
          "glyph profile requires a bounded anchor")
     if anchor is not None:
         need(isinstance(anchor,(tuple,list)) and len(anchor)==4 and
@@ -126,6 +163,8 @@ def checked_png(data, anchor=None, profile="exact"):
         need(0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h and x2-x1 >= 80 and y2-y1 >= 48 and
              (x2-x1)*(y2-y1) <= (w*h)//4, "anchor must cover a focused, bounded visible UI region")
         need(profile=="exact" or (x2-x1)*(y2-y1) <= 80000, "glyph anchor too large")
+        need(profile not in FIXED_TEXT or (dims == (1920, 1080) and tuple(anchor) == FIXED_TEXT[profile][0]),
+             "text profile is limited to its reviewed 1920x1080 GF2 label")
         anchor_digest = hashlib.sha256()
     line = 1 + w * stride
     max_raw = line*h
@@ -160,9 +199,11 @@ def checked_png(data, anchor=None, profile="exact"):
         if anchor is not None and y1 <= y < y2:
             crop = pixels[x1*stride:x2*stride]
             anchor_digest.update(crop)
-            if profile == DARK_GLYPH:
+            if profile != "exact":
                 for x in range(0,len(crop),stride):
-                    anchor_lumas.append((54*crop[x]+183*crop[x+1]+19*crop[x+2])//256)
+                    r, g, b = crop[x:x+3]
+                    anchor_lumas.append(0 if profile == COMMISSION_TEXT and max(r,g,b)-min(r,g,b)>22
+                                        else (54*r+183*g+19*b)//256)
             elif len(anchor_pixels)<2:
                 anchor_pixels.update(bytes(crop[x:x+3]) for x in range(0,len(crop),stride))
         if not contrasting and y % max(1,h//32) == 0:
@@ -178,10 +219,14 @@ def checked_png(data, anchor=None, profile="exact"):
         if anchor is not None and contrasting and y >= y2-1:
             break
         previous = pixels
-    need(contrasting and (profile == DARK_GLYPH or len(anchor_pixels) > 1),
+    need(contrasting and (profile != "exact" or len(anchor_pixels) > 1),
          "guest PNG flat or blank, or navigation anchor has no visible contrast")
     if profile == DARK_GLYPH:
         return list(dims),dark_glyph(x2-x1,y2-y1,anchor_lumas)
+    if profile == TITLE_TEXT:
+        return list(dims),title_text(x2-x1,y2-y1,anchor_lumas)
+    if profile == COMMISSION_TEXT:
+        return list(dims),commission_text(x2-x1,y2-y1,anchor_lumas)
     return list(dims),anchor_digest.hexdigest()
 
 
@@ -291,7 +336,7 @@ def record_frame(root, captured, anchor=None, profile="exact"):
     if anchor is not None:
         _, compared = checked_png(image,anchor,profile)
         body["navigation_anchor"] = {"rect":anchor,"pixel_sha256":compared} if profile=="exact" else {
-            "rect":anchor, "profile":DARK_GLYPH, "shape_sha256":compared["digest"]}
+            "rect":anchor, "profile":profile, "shape_sha256":compared["digest"]}
     save(doc, body, exclusive=True)
     return {"probe": rel(root,doc), "frame": body["frame"], "captured_at": body["captured_at"],
             **({"navigation_anchor":body["navigation_anchor"]} if anchor is not None else {})}
@@ -322,7 +367,7 @@ def proof(root, receipt, game, bound, now):
         anchor=body["navigation_anchor"]
         profile=anchor.get("profile","exact")
         _, compared=checked_png(raw,anchor["rect"],profile)
-        if profile == DARK_GLYPH:
+        if profile != "exact":
             need(compared["digest"] == anchor["shape_sha256"], "guest reviewed glyph changed")
         else:
             need(compared == anchor["pixel_sha256"],"guest navigation anchor changed")
@@ -406,8 +451,10 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         if anchor is not None:
             need(navigation and not item, "pixel anchor is for non-spending navigation only")
             profile = anchor.get("profile","exact")
-            if profile == DARK_GLYPH:
+            if profile != "exact":
                 need(action == "tap", "glyph anchor allows only one non-spending navigation tap")
+                need(profile not in FIXED_TEXT or tuple(xy) == FIXED_TEXT[profile][1],
+                     "text profile only permits its reviewed control")
                 raw_path = contained(root,expected["frame"]["path"])
                 original = raw_path.read_bytes()
                 need(sha(original) == expected["frame"]["sha256"], "reviewed glyph source changed")
@@ -489,7 +536,7 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
     p.add_argument("--xy",type=int,nargs="+")
     p.add_argument("--anchor",type=int,nargs=4,metavar=("X1","Y1","X2","Y2"),
                    help="probe an area for reviewed non-spending navigation only")
-    p.add_argument("--anchor-profile",choices=("exact",DARK_GLYPH),default="exact",
+    p.add_argument("--anchor-profile",choices=("exact",DARK_GLYPH,*FIXED_TEXT),default="exact",
                    help="optional isolated dark control for a non-spending navigation tap")
     p.add_argument("--reason")
     a=p.parse_args(argv)

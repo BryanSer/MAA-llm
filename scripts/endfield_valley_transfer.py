@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import supervised_evidence as e
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 NODES = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区", "PowerPlateau": "供能高地"}
 ITEMS = {"精选养愈胶囊", "蓝铁装备原件"}
 VERSION = "v3.1.0"

@@ -7,7 +7,8 @@ from __future__ import annotations
 import argparse, datetime as dt, hashlib, json
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 TZ = dt.timezone(dt.timedelta(hours=8))
 LEGACY_DAY = '2026-11-17'
 

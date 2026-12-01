@@ -11,7 +11,8 @@ import ark_v2_evidence as evidence
 
 import ark_plan as original # Import before isolated child patches runner plan.
 
-ROOT=Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 
 
 

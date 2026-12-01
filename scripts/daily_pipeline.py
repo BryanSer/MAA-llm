@@ -4,8 +4,10 @@ The supervising dot verifies live screenshots between prepare, run and close.
 from __future__ import annotations
 import argparse,datetime as dt,json,os,subprocess,sys,time,uuid
 from pathlib import Path
-ROOT=Path(__file__).resolve().parent
-sys.path.insert(0,str(ROOT))
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0,str(SCRIPTS))
+from project_paths import runtime_root
+ROOT = runtime_root()
 from project_paths import config_path, install_path, require_execution, select_transport, supervised_mumu_handoff, add_native_transport_argument
 from runner import atomic_json,exclusive_lock,game_day,now,read_json
 GAMES=('arknights','gf2','endfield')
@@ -72,13 +74,13 @@ def command(game,hwnd=None,instance=None,stage_evidence=None,screen_evidence=Non
  py=sys.executable
  if game=='arknights':
   if not stage_evidence:raise ValueError('Current TL-9 review evidence required')
-  return [py,str(ROOT/'runner.py'),'--config',str(config_path('arknights.json')),'--execute','--launch-emulator','--stage-reviewed','--stage-evidence',str(stage_evidence)]
+  return [py,str(SCRIPTS/'runner.py'),'--config',str(config_path('arknights.json')),'--execute','--launch-emulator','--stage-reviewed','--stage-evidence',str(stage_evidence)]
  if game=='gf2':
   if not hwnd or hwnd<=0:raise ValueError('GF2 requires freshly verified HWND')
   if not screen_evidence:raise ValueError('Current GF2 screen review evidence required')
-  return [str(install_path('gf2')/'python'/'python.exe'),str(ROOT/'gf2_safe.py'),'--transport','pc','--execute','--hwnd',str(hwnd),'--screen-reviewed','--screen-evidence',str(screen_evidence)]
+  return [str(install_path('gf2')/'python'/'python.exe'),str(SCRIPTS/'gf2_safe.py'),'--transport','pc','--execute','--hwnd',str(hwnd),'--screen-reviewed','--screen-evidence',str(screen_evidence)]
  if not instance:raise ValueError('Endfield requires runtime ID returned by bootstrap')
- return [py,str(ROOT/'endfield_safe.py'),'--transport','pc','--execute','--phase','daily','--instance',instance]
+ return [py,str(SCRIPTS/'endfield_safe.py'),'--transport','pc','--execute','--phase','daily','--instance',instance]
 
 def main(argv=None):
  p=argparse.ArgumentParser();p.add_argument('action',choices=['plan','status','init','prepared','run','collect','verified','closed','blocked']);p.add_argument('--game',choices=GAMES);p.add_argument('--execute',action='store_true');p.add_argument('--evidence',type=Path);p.add_argument('--receipt',type=Path);p.add_argument('--hwnd',type=int);p.add_argument('--instance');p.add_argument('--reason');p.add_argument('--stage-reviewed',action='store_true');p.add_argument('--stage-evidence',type=Path);add_native_transport_argument(p);a=p.parse_args(argv)

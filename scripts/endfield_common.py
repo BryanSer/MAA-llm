@@ -3,7 +3,8 @@ from __future__ import annotations
 import datetime as dt, hashlib, json, re, struct, time, urllib.request, uuid
 from pathlib import Path
 from runner import atomic_json, exclusive_lock
-ROOT=Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 from project_paths import install_path, POLICIES, require_execution
 APP=install_path('endfield')
 HOST='http://127.0.0.1:12701/api'

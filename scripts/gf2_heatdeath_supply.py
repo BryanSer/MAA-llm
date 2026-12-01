@@ -2,7 +2,8 @@
 from pathlib import Path
 import gf2_supervised_daily as j
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 EVENT = "热寂悖论"
 END = j.stamp("2026-11-24T08:59:00+08:00")
 SHOP_END = "2026-11-30T04:59:00+08:00"

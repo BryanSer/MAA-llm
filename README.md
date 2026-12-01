@@ -1,19 +1,19 @@
 # MAA-llm
 
-面向 **Windows + MuMu、人工或 LLM 监督**的三游戏日常自动化工作流。默认只走 MuMu；受支持的 PC 路径仅显式选作旧版兼容，不自动回退。它将 MAA、MaaGF2Exilium、MaaEnd 的准备、任务计划、运行账本、证据核验和恢复入口组织成可阅读的脚本与三个独立技能。
+面向 **Windows + MuMu、人工或 LLM 监督**的三游戏日常自动化工作流。默认只走 MuMu；受支持的 PC 路径仅显式选作旧版兼容，不自动回退。它将 MAA、MaaGF2Exilium、MaaEnd 的准备、任务计划、运行账本、证据核验和恢复入口组织成可阅读的脚本与三个游戏技能和一个统一编排技能。
 
 **当前定位：固定版本的实验性集成。默认只预览，新副本禁止直接执行游戏。尚未验证三款游戏从冷启动到完成退出的全程无人值守链路。**
 
 本项目与游戏发行商及上游项目没有官方隶属关系；仓库不包含游戏、模拟器、第三方二进制、账号配置或运行数据。
 
-[开始使用](docs/GETTING_STARTED.md) · [MuMu 路由与固定清单](docs/MUMU-DAILY.md) · [运行说明](docs/RUNBOOK.md) · [支持与验证边界](docs/VALIDATION.md) · [中断恢复](docs/RECOVERY.md) · [安全与隐私](SECURITY.md)
+[开始使用](docs/GETTING_STARTED.md) · [Daily Automation 运行框架](docs/DAILY-AUTOMATION.md) · [MuMu 路由与固定清单](docs/MUMU-DAILY.md) · [运行说明](docs/RUNBOOK.md) · [支持与验证边界](docs/VALIDATION.md) · [中断恢复](docs/RECOVERY.md) · [安全与隐私](SECURITY.md)
 
 ## 可以做什么
 
 | 游戏 | 提供的入口 | 必须知道的限制 |
 | --- | --- | --- |
 | 明日方舟 | MuMu ADB；基础奖励、公招、基建、信用购买、领奖 | 已验证过监督锁屏会话，不保证每次成功。TL-9 已结束，未授权替关时只跳过战斗，不自动换关 |
-| 少女前线 2 | 独立 MuMu，v2.8.6 监督 ADB；日活、突破、活动层、免费日箱/周箱、班组、派遣/调度、指定活动 | 已验证过监督 ADB；锁屏、无人值守未验收。旧 PC 入口固定 v2.8.4，不自动使用 |
+| 少女前线 2 | 独立 MuMu，v2.8.6 监督 ADB、共享账本及完整性验收；日活、突破、活动层、免费日箱/周箱、班组、派遣/调度、指定活动 | 已验证过监督 ADB 和锁屏启动、取帧及正常收尾；未验收全套无人值守。旧 PC 入口固定 v2.8.4，不自动使用 |
 | 明日方舟：终末地 | 独立 MuMu 路线；核心、环境监测、物资调度、两折礼物、仓储转交/尾款、信用、两地回收分别验收 | Android 仅验证安装与启动画面，未验证登录后的执行。受审 Win32 PC 是独立旧路径 |
 
 具体范围以脚本、[运行说明](docs/RUNBOOK.md)和[终末地补充任务](docs/ENDFIELD-EXTRAS.md)为准。环境监测、物资调度、仓储转交分别记账；100 活跃不能替代所有阶段完成。
@@ -43,10 +43,8 @@ cd MAA-llm
 
 python --version
 python -m unittest discover -s tests -v
-python scripts/bootstrap.py init
-python scripts/mumu_daily.py plan --game arknights
-python scripts/mumu_daily.py plan --game gf2
-python scripts/mumu_daily.py status --game endfield
+python scripts/daily.py plan
+python scripts/daily.py status
 ~~~
 
 以上命令只检查、预览或运行离线测试，不启动游戏。初始化本地配置：
@@ -65,10 +63,11 @@ python scripts/bootstrap.py download --game arknights
 
 检查输出后加 --execute 才下载。固定资产名称、大小和 SHA-256 位于 [policies/releases.json](policies/releases.json)，下载前核对官方 release 元数据，落盘后再次校验文件并安全解压。该路径已做离线测试，尚未重新验收完整下载→安装→启动链路；自动更新、登录、验证码和 UAC 不在自动处理范围内。
 
-## 使用三个技能
+## 使用操作技能
 
 | 技能 | 文件 |
 | --- | --- |
+| maa-daily-automation | [统一运行框架技能](.agents/skills/maa-daily-automation/SKILL.md) |
 | maa-arknights | [明日方舟技能](.agents/skills/maa-arknights/SKILL.md) |
 | maa-gf2 | [少女前线 2 技能](.agents/skills/maa-gf2/SKILL.md) |
 | maa-endfield | [终末地技能](.agents/skills/maa-endfield/SKILL.md) |
@@ -81,14 +80,14 @@ python scripts/bootstrap.py download --game arknights
 | --- | --- |
 | README.md | 项目入口与能力边界 |
 | docs/ | 入门、运行、恢复、验证说明；[文档导航](docs/README.md) |
-| .agents/skills/ | 三个独立技能 |
+| .agents/skills/ | 三个游戏技能和一个统一编排技能 |
 | config.example/ | 可分享的配置模板；执行默认关闭 |
 | policies/ | 固定版本、任务策略及完整性哈希 |
 | scripts/ | 启动、受限任务、账本、审计、下载和收尾入口 |
 | tests/ | 不连接游戏的回归测试 |
 | LICENSES/ | 第三方许可文本；来源见 [NOTICE.md](NOTICE.md) |
 
-保留已有 scripts/ 路径及命令行参数，避免破坏现有调用。运行配置在 config.local/；本地账本、截图和日志位于 scripts/state、scripts/runs、scripts/evidence 等忽略目录。它们不能上传 Git，也不能为了重试而删除。
+scripts/ 是唯一需要维护的源码。旧命令保持兼容；可设置 MAA_RUNTIME_ROOT 指向既有数据目录，让 Git 工作区直接使用同一套锁、账本和证据。私人配置与数据不可上传或删除来重试。迁移前按 [运行框架](docs/DAILY-AUTOMATION.md) 做只读校对。
 
 ## 执行前请理解
 

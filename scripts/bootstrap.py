@@ -11,7 +11,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
-from project_paths import PROJECT, POLICIES
+from project_paths import PROJECT, POLICIES, local_config_dir
 
 REPOSITORIES = {
     'arknights': 'MaaAssistantArknights/MaaAssistantArknights',
@@ -152,7 +152,7 @@ def download(game):
     return {'installed': str(destination), 'sha256_verified': True, 'launched': False}
 
 def initialize():
-    local = PROJECT/'config.local'
+    local = local_config_dir(PROJECT)
     local.mkdir(exist_ok=True)
     created = []
     for source in sorted((PROJECT/'config.example').glob('*.json')):

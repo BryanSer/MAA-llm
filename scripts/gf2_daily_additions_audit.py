@@ -7,7 +7,8 @@ from gf2_squad_daily import POLICIES as SQUAD
 from gf2_dispatch_daily import POLICIES as DISPATCH, TIERS, weekly_policy
 from gf2_heatdeath_supply import POLICY as EVENT
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 
 
 def audit(root=ROOT):

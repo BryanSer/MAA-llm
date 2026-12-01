@@ -7,6 +7,14 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
+$dataRoot=$root
+if(Test-Path Env:MAA_RUNTIME_ROOT){
+ $candidate=$env:MAA_RUNTIME_ROOT
+ if($candidate -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)' -or -not (Test-Path -LiteralPath $candidate -PathType Container)){
+  throw "MAA_RUNTIME_ROOT must name an existing absolute directory."
+ }
+ $dataRoot=(Resolve-Path -LiteralPath $candidate).ProviderPath
+}
 if($Game -eq 'arknights' -and $Transport -ne 'mumu'){
  throw 'Arknights supports only the MuMu transport.'
 }
@@ -30,7 +38,7 @@ $bound=$verified|ConvertFrom-Json
 $paths=$bound.paths
 $running=Get-CimInstance Win32_Process
 . (Join-Path $root 'game-worker-guard.ps1')
-$workers=@($running|Where-Object {Test-DailyGameWorker -ProcessName $_.Name -CommandLine $_.CommandLine -ProjectRoot $root})
+$workers=@($running|Where-Object {(Test-DailyGameWorker -ProcessName $_.Name -CommandLine $_.CommandLine -ProjectRoot $root) -or ($dataRoot -ne $root -and (Test-DailyGameWorker -ProcessName $_.Name -CommandLine $_.CommandLine -ProjectRoot $dataRoot))})
 if($workers.Count){throw 'Automation worker still running; do not close.'}
 if($paths.agent -and @($running|Where-Object {$_.Name -match '^python(w)?\.exe$' -and $_.CommandLine -and $_.CommandLine.Contains($paths.agent)}).Count){
  throw 'GF2 official agent still running.'
@@ -50,7 +58,7 @@ if(-not $Execute){
  [PSCustomObject]@{mode='plan';game=$Game;targets=@($targets.ProcessId)}|ConvertTo-Json
  return
 }
-if(Test-Path -LiteralPath (Join-Path $root 'STOP')){throw 'STOP exists; inspect before cleanup.'}
+if(Test-Path -LiteralPath (Join-Path $dataRoot 'STOP')){throw 'STOP exists; inspect before cleanup.'}
 if($Game -eq 'arknights'){
  $adb=$paths.adb
  $vm = & $paths.mumu_cli info -v $paths.vm_index | ConvertFrom-Json
@@ -77,4 +85,4 @@ $after=Get-CimInstance Win32_Process
 if(@($after|Where-Object {($_.ExecutablePath -in @($path,$maa) -and $_.ExecutablePath) -or ($_.Name -in $expectedNames -and -not $_.ExecutablePath)}).Count){
  throw 'Expected game or MAA still present; cleanup not verified.'
 }
-[PSCustomObject]@{game=$Game;day=$bound.day;closed=$true;game_closed=$true;maa_closed=$true;receipt=$Receipt;at=(Get-Date).ToString('o')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $root "cleanup-$Game.json") -Encoding utf8
+[PSCustomObject]@{game=$Game;day=$bound.day;closed=$true;game_closed=$true;maa_closed=$true;receipt=$Receipt;at=(Get-Date).ToString('o')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $dataRoot "cleanup-$Game.json") -Encoding utf8

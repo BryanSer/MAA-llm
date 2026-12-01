@@ -3,7 +3,8 @@ import argparse
 from pathlib import Path
 import gf2_supervised_daily as journal
 
-ROOT = Path(__file__).resolve().parent
+from project_paths import runtime_root
+ROOT = runtime_root()
 PINS = {"resource/base/pipeline/public/PrepareDailyTasks/PlatoonTasks.json":
         "b8908765a2da666b77daed930fea01e8ba0004a630a2bf596e371903fc7768ce"}
 

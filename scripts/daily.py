@@ -1,0 +1,119 @@
+"""Daily workflow front door: offline plan, status and verified GF2 completion."""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+from project_paths import local_config_dir, runtime_root
+
+ROUTES = {
+    "arknights": ("mumu", "prepare_game.py", "runner.py", "ark_operations_v2.py"),
+    "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py"),
+    "endfield": ("pc", "endfield_mxu_basic.py", "endfield_mxu_close.py"),
+}
+TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+def plan():
+    return {
+        "order": list(ROUTES),
+        "routes": {
+            game: {"transport": route, "entries": [f"scripts/{name}" for name in entries]}
+            for game, (route, *entries) in ROUTES.items()
+        },
+        "boundary": "Supervised only. This entry point never launches games or sends input.",
+    }
+
+
+def gf2_verdict(now):
+    # Import after the CLI selects its runtime and profile.
+    from mumu_daily import gf2_daily_completion
+    return gf2_daily_completion(runtime_root(), now)
+
+
+def workflow_status(game, now):
+    from runner import game_day
+
+    root = runtime_root()
+    day = game_day(now)
+    if game == "gf2":
+        return {"game_day": day, "games": {"gf2": gf2_verdict(now)}}
+
+    from daily_audit import audit
+    coverage = audit(day, root)
+    selected = [game] if game else list(ROUTES)
+    games = {}
+    for key in selected:
+        if key == "gf2":
+            try:
+                games[key] = gf2_verdict(now)
+            except (ValueError, RuntimeError, OSError) as exc:
+                games[key] = {"status": "blocked", "reason": str(exc), "verified_complete": False}
+            continue
+        stages = [row for row in coverage["stages"] if row["game"] == key]
+        games[key] = {
+            "transport": ROUTES[key][0],
+            "status": "legacy_evidence_review",
+            "stages": stages,
+            "all_legacy_stages_verified": bool(stages) and all(s["status"] == "recorded_verified" for s in stages),
+        }
+    return {"game_day": day, "games": games}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("plan", "status", "verify-gf2", "init"))
+    parser.add_argument("--game", choices=ROUTES)
+    parser.add_argument("--runtime-root", type=Path, help="existing local runtime data directory")
+    parser.add_argument("--config-dir", type=Path, help="existing directory of local configuration")
+    parser.add_argument("--execute", action="store_true", help="init only: copy missing example configs")
+    args = parser.parse_args(argv)
+    if args.game and args.action != "status":
+        parser.error("--game is only for status")
+    if args.execute and args.action != "init":
+        parser.error("--execute is only for copying missing config templates")
+    values = {"MAA_RUNTIME_ROOT": args.runtime_root, "MAA_CONFIG_DIR": args.config_dir}
+    for name, value in values.items():
+        if value is not None and not value.is_absolute():
+            parser.error(f"{name} must be absolute")
+    old = {name: os.environ.get(name) for name in values}
+    try:
+        os.environ.update({name: str(value) for name, value in values.items() if value is not None})
+        root = runtime_root()
+        profile = local_config_dir()
+        now = dt.datetime.now(TZ)
+        status = 0
+        if args.action == "plan":
+            result = plan()
+        elif args.action == "status":
+            result = workflow_status(args.game, now)
+        elif args.action == "verify-gf2":
+            result = gf2_verdict(now)
+            status = 0 if result.get("verified_complete") is True else 2
+        else:
+            if args.execute:
+                from bootstrap import initialize
+                result = initialize()
+            else:
+                result = {"mode": "plan_only", "execution_enabled": False}
+        result["runtime"] = {"data": str(root), "local_config": str(profile),
+                             "stop_present": (root / "STOP").exists(),
+                             "ledger_present": (root / "state").is_dir()}
+    except (ValueError, OSError, RuntimeError) as exc:
+        result = {"status": "blocked", "reason": str(exc), "game_action_performed": False}
+        status = 2
+    finally:
+        for key, prev in old.items():
+            if prev is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
