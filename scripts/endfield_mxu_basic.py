@@ -304,6 +304,7 @@ def main():
         p.add_argument("--"+arg,type=int)
     p.add_argument("--home-evidence", type=Path, help="Fresh locally reviewed open-world screenshot")
     p.add_argument("--phase", choices=[PHASE, INVENTORY, "close"], default=PHASE)
+    p.add_argument("--reference-dir", type=Path, help="Optional reviewed in-game exit templates for close")
     p.add_argument("--completion-proof", type=Path, help="Hash-bound visually reviewed completion JSON for close")
     p.add_argument("--execute", action="store_true")
     args=p.parse_args()

@@ -1,0 +1,8 @@
+{
+  "app": "../tools/endfield/v3.3.0",
+  "runtime": "../scripts",
+  "game_exe": "<absolute path to the installed Endfield.exe>",
+  "reference_dir": "endfield-exit-references",
+  "games_exe": "<absolute path to signed Games.exe, not Launcher.exe>",
+  "games_sha256": ""
+}
