@@ -70,4 +70,6 @@ description: 监督和审计明日方舟终末地 MuMu 日常与显式旧 PC 路
 
 先读 [新版兼容流程](../../../docs/ENDFIELD-MAAEND-RELEASES.md)。v3.3.0 / MaaFramework v6.0.0-beta.3 可用按进程归属发现本机 API 的只读探针；独立维护脚本覆盖快收、已有奖励和按目标库存消耗自然理智，不能替代上面的完整日常，也不绕过同日防重。新版本仍须逐阶段审阅和验收。
 
-收尾按新版兼容流程调用 `--phase close --execute`。同日全部项目验收通过、活跃 100 且五档领奖完成才正常关闭本次 Endfield 游戏进程。60/100、补充项目缺失或回执异常时保持游戏开启；不关闭其他程序。
+执行与收尾按 [PC 日常验收清单](../../../docs/ENDFIELD-PC-CHECKLIST.md)。全量关闭入口仍要求真实全量凭证；所有可执行项已做完但仍有未适配/受限项时，用官方菜单正常退出并验证客户端退出，分别记录退出成功与日常部分完成。战斗、结算、未知提交或用户接管期间不退出。保留空闲 MaaEnd 与启动器。
+
+新版 PC 启动先用 `scripts/endfield_mxu_launch.py plan --transport pc`；确认窗口和正常桌面后按启动器、MaaEnd、原生 LaunchGamePC 顺序执行。提交超时用 `recover` 只读复查，不重发。新版两区回收使用 `scripts/endfield_extras.py --transport pc --mxu --phase recycle --region valleyiv|wuling`，分区独立记录实际奖励和现场无剩余；详见新版兼容流程。

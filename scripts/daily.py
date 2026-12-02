@@ -12,18 +12,30 @@ from project_paths import local_config_dir, runtime_root
 ROUTES = {
     "arknights": ("mumu", "prepare_game.py", "runner.py", "ark_operations_v2.py"),
     "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py"),
-    "endfield": ("pc", "endfield_mxu_basic.py", "endfield_mxu_close.py"),
+    "endfield": ("pc", "endfield_mxu_basic.py", "endfield_extras.py", "endfield_mxu_close.py"),
 }
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 
 def plan():
+    from policy_integrity import read_policy
+    from endfield_extras import policy
+    native = read_policy("endfield-mxu-daily.json")
+    extra = policy()
     return {
         "order": list(ROUTES),
+        "handoff":native["handoff"],
+        "endfield_daily": {"phases":native["daily_order"], "activity_goal":native["activity_goal"],
+            "claimed_tiers":native["claimed_tiers"], "monitoring_terminals":native["native"]["environment-monitoring"]["terminals"],
+            "credit_targets":list(extra["credit_items"]), "valley_gifts":list(extra["gifts"]),
+            "gift_discount_label":extra["limits"]["gift_discount_label"],
+            "gift_purchase_quantity":extra["limits"]["gift_purchase_quantity"]},
         "routes": {
             game: {"transport": route, "entries": [f"scripts/{name}" for name in entries]}
             for game, (route, *entries) in ROUTES.items()
         },
+        "exploration": {"azur": {"transport": "cloud", "entry": "scripts/azur_kibo.py",
+                                 "task": "persistent open-world Kibo puzzles"}},
         "boundary": "Supervised only. This entry point never launches games or sends input.",
     }
 
@@ -39,6 +51,15 @@ def workflow_status(game, now):
 
     root = runtime_root()
     day = game_day(now)
+    if game == "azur":
+        directory = root / "state" / "azur-kibo"
+        panels = {p.stem.removeprefix("coverage-"): json.loads(p.read_text("utf-8"))
+                  for p in directory.glob("coverage-*.json")}
+        attempts = [json.loads(p.read_text("utf-8")) for p in directory.glob("[0-9]*-*.json")]
+        return {"game_day": day, "games": {"azur": {
+            "transport": "cloud", "verified_sites": sum(a.get("status") == "verified" for a in attempts),
+            "unresolved_attempts": [a["candidate"] for a in attempts if a.get("status") != "verified"],
+            "last_observed_regions": panels}}}
     if game == "gf2":
         return {"game_day": day, "games": {"gf2": gf2_verdict(now)}}
 
@@ -66,7 +87,7 @@ def workflow_status(game, now):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "status", "verify-gf2", "init"))
-    parser.add_argument("--game", choices=ROUTES)
+    parser.add_argument("--game", choices=(*ROUTES, "azur"))
     parser.add_argument("--runtime-root", type=Path, help="existing local runtime data directory")
     parser.add_argument("--config-dir", type=Path, help="existing directory of local configuration")
     parser.add_argument("--execute", action="store_true", help="init only: copy missing example configs")

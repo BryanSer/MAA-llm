@@ -1,5 +1,9 @@
 # 运行说明
 
+## 云蓝原跨会话续跑
+
+先通过本机配置入口执行 `maa status --game azur`。在输出的共享运行目录中，读取 `state/azur-kibo/` 下最新的 `pause-*.md`、`survey.json`、各点回执和 `STOP`。已验收的地图/点位 ID 从巡查中跳过，未决施法先读原证据，已试且计数未增长的属性保留在原记录中。家园收取有单独回执。用户明确要求暂停时保留蓝原专用 STOP，后续按用户的恢复指令接续。[云蓝原运行说明](AZUR-KIBO.md)
+
 跨游戏的统一入口、共享账本路径和迁移步骤见 [Daily Automation](DAILY-AUTOMATION.md)。
 
 默认路线请先读 [MuMu 三游戏固定清单](MUMU-DAILY.md) 和 [证据命令](MUMU-EVIDENCE.md)。下文说明已有阶段和审计；少前2与终末地的 Win32 命令是显式 PC 旧路径，MuMu 阻塞时不要运行。
@@ -131,3 +135,8 @@ Windows 锁屏不作为明日方舟的统一否决条件。仅官方服 MuMu 的
 - 少前 2 与终末地的显式旧 Win32 路径仍须实时验证桌面和前台窗口；其默认 MuMu 路径用新鲜 guest 证据，不自动回退 PC。少前 2 的 MuMu ADB 锁屏需当前 [guest 证据](MUMU-ADB.md)，真实整链路锁屏日常尚未验收；终末地 MuMu 登录后的任务尚未验收。
 
 `scripts/session_readiness.py` 是无 I/O 的监督决策函数，调用方传入独立实时观察；不是系统探针，不会启动、点击、截图或自动验收，也没有替代现有执行入口的门禁。它按游戏返回缺少的条件，仅所有条件通过后才能继续原阶段审核。离线测试不证明锁屏下整套日常已实测成功。
+
+
+## Configured Endfield / GF2 workflows
+
+See [fixed step commands, JSON settings and recovery](WORKFLOWS.md).

@@ -1,0 +1,123 @@
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+import workflow as w
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.path = w.PROJECT/"config.example"/"daily-workflows.json"
+
+    def test_every_configured_step_has_a_fixed_preview(self):
+        cfg = w.load_workflows(self.path)
+        for game, metadata in cfg["games"].items():
+            for step in metadata["steps"]:
+                with self.subTest(game=game,step=step["id"]):
+                    cmd = w.step_command(game, step, argparse.Namespace(), "preview")
+                    self.assertTrue((w.PROJECT/"scripts"/cmd[0]).is_file())
+                    self.assertNotIn("--execute",cmd)
+
+    def test_config_cannot_select_arbitrary_command(self):
+        data = json.loads(self.path.read_text())
+        data["games"]["endfield"]["steps"][0]["adapter"] = "powershell.exe"
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/"config.json"
+            p.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError,"Unknown Endfield"):
+                w.load_workflows(p)
+
+    def test_click_or_unknown_failure_does_not_retry(self):
+        for result in ({"status":"failed","submission_attempted":True},
+                       {"status":"failed"}, {"game_action_performed":False}):
+            with self.subTest(result=result):
+                calls = []
+                def run(*args, **kw):
+                    calls.append(kw)
+                    return subprocess.CompletedProcess(args, 2, json.dumps(result), "")
+                code,out = w.invoke(["test"], {"delay_seconds":0}, False, run)
+                self.assertEqual((code,out["attempts"],len(calls)), (2,1,1))
+
+    def test_definite_pre_submit_failure_retries_once(self):
+        no_submit = json.dumps({"retryable_pre_submission":True,"submission_attempted":False,
+                                "game_action_performed":False})
+        replies = iter([(2,no_submit),(0,'{"status":"succeeded"}')])
+        def run(*args, **kw):
+            code,out = next(replies)
+            return subprocess.CompletedProcess(args,code,out,"")
+        code,result = w.invoke(["test"],{"delay_seconds":0},False,run)
+        self.assertEqual((code,result["attempts"]), (0,2))
+
+    def test_timeout_retries_read_only_not_write(self):
+        calls = []
+        def run(*args, **kw):
+            calls.append(kw)
+            if "timeout" not in kw or len(calls) == 1:
+                raise subprocess.TimeoutExpired("test",30)
+            return subprocess.CompletedProcess(args,0,"{}","")
+        code,out = w.invoke(["test"],{"delay_seconds":0,"read_only_retries":1},True,run)
+        self.assertEqual((code,out["attempts"]), (0,2))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            w.invoke(["test"],{"delay_seconds":0},False,run)
+        self.assertEqual(len(calls),3)
+
+    def test_gf2_ledger_does_not_turn_into_game_action(self):
+        with self.assertRaisesRegex(ValueError,"reviewed guest operation"):
+            w.step_command("gf2", {"id":"tea","adapter":"gf2-ledger"}, argparse.Namespace(), "execute")
+
+    def test_wrong_shell_cannot_treat_empty_process_list_as_clear(self):
+        def enumerate_processes(session, shell_pid):
+            self.fail("Do not enumerate from the wrong shell")
+        out = w.observe_handoff("gf2",lambda:(1,0,42),enumerate_processes)
+        self.assertEqual((out["status"],out["enumeration_succeeded"]),("unverified",False))
+
+    def test_only_verified_target_session_inventory_clears(self):
+        for session, shell_visible, processes, expected in [
+            (1,True,[],"clear"),
+            (1,False,[],"unverified"),
+            (0,True,[],"unverified"),
+            (1,True,[{"Name":"MaaEnd","Id":12,"SessionId":1,"MainWindowTitle":""},
+                {"Name":"Games","Id":15,"SessionId":1,"MainWindowTitle":""}],"occupied"),
+        ]:
+            with self.subTest(session=session, expected=expected):
+                out = w.observe_handoff("gf2",lambda:(1,1,42),
+                                        lambda *_:{"SessionId":session,"ShellVisible":shell_visible,"Processes":processes},
+                                        lambda _:False)
+                self.assertEqual(out["status"],expected)
+                if expected == "occupied":
+                    self.assertEqual(out["conflicts"],["MaaEnd"])
+                    self.assertEqual(out["processes"][0]["pid"],12)
+
+    def test_idle_endfield_helpers_can_remain_but_active_game_or_worker_blocks(self):
+        def inventory(names):
+            return lambda *_:{"SessionId":1,"ShellVisible":True,"Processes":[
+                {"Name":name,"Id":i+12,"SessionId":1,"MainWindowTitle":""}
+                for i,name in enumerate(names)]}
+        a = w.observe_handoff("gf2",lambda:(1,1,42),inventory(["Games","MaaEnd"]),lambda _:True)
+        self.assertEqual(a["status"],"clear")
+        self.assertEqual([p["disposition"] for p in a["processes"]],["launcher_only","idle_verified"])
+        for active in ("Endfield","go-service","cpp-algo"):
+            b = w.observe_handoff("gf2",lambda:(1,1,42),inventory(["Games","MaaEnd",active]),lambda _:True)
+            self.assertIn(active,b["conflicts"])
+        def unreachable(_):
+            raise OSError("unreachable")
+        b = w.observe_handoff("gf2",lambda:(1,1,42),inventory(["MaaEnd"]),unreachable)
+        self.assertEqual(b["processes"][0]["disposition"],"task_state_unverified")
+        self.assertEqual(b["status"],"occupied")
+
+    def test_failed_or_changed_session_inventory_is_unverified(self):
+        def failed(session, shell_pid):
+            raise OSError("denied")
+        changing = iter([(1,1,42),(2,1,42)])
+        changed = w.observe_handoff("gf2",lambda:next(changing),
+                                    lambda *_:{"SessionId":1,"ShellVisible":True,"Processes":[]})
+        for result in (w.observe_handoff("gf2",lambda:(1,1,42),failed), changed):
+            self.assertEqual((result["status"],result["enumeration_succeeded"]),("unverified",False))
+
+if __name__ == "__main__":
+    unittest.main()

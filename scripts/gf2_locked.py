@@ -1,8 +1,11 @@
 """Supervised GF2 lifecycle on its dedicated MuMu guest, with the host locked."""
 import argparse
+import csv
 import ctypes as c
 from ctypes import wintypes as w
 import json
+import os
+from pathlib import Path
 import time
 import uuid
 
@@ -23,7 +26,7 @@ def process_session(pid):
     return sid.value
 
 
-def locked_session():
+def host_session():
     """Read WTS SessionFlags in the same normal Windows session as this process."""
     need(hasattr(c, "WinDLL"), "Windows WTS session state is unavailable")
     k, t = c.WinDLL("kernel32"), c.WinDLL("wtsapi32")
@@ -40,17 +43,22 @@ def locked_session():
         need(size.value >= 20 and bool(buf.value), "incomplete WTSInfoEx")
         import struct
         level, sid, connection, flags = struct.unpack("<I4xIIi", c.string_at(buf, 20))
-        need(level == 1 and sid == session_id and flags == 0,
-             "Windows session is unlocked or lock state is unknown")
-        return {"id": sid, "connection_state": connection, "state": "locked"}
+        need(level == 1 and sid == session_id and flags in (0,1) and connection == 0,
+             "Interactive Windows session is unavailable")
+        return {"id": sid, "connection_state": connection, "state": "locked" if flags == 0 else "unlocked"}
     finally:
         t.WTSFreeMemory(buf)
+
+def locked_session():
+    current = host_session()
+    need(current["state"] == "locked", "Windows session is unlocked")
+    return current
 
 
 def same_session(check, expected):
     state = check()
-    need(state["state"] == "locked" and state["id"] == expected["id"],
-         "original Windows session is not confirmed locked")
+    need(state["state"] in ("locked","unlocked") and state["state"] == expected["state"]
+         and state["id"] == expected["id"], "original Windows session changed")
     return {**state, "observed_at": utcnow().isoformat()}
 
 
@@ -136,7 +144,7 @@ def start_locked(guest, *, resume=False, check=locked_session, pid_session=proce
                 except (Blocked, ValueError):
                     pass  # Boot may still be settling. Never resend launch or any input.
                 else:
-                    return {**record_frame(root, frame), "status": "locked_focused_guest_ready",
+                    return {**record_frame(root, frame), "status": session["state"]+"_focused_guest_ready",
                             "host_before": began, "host_after": same_session(check, session)}
             wait(2)
         raise Blocked("locked launch did not yield a focused GF2 frame; inspect without relaunching")
@@ -192,7 +200,7 @@ def close_locked(guest, ref, *, check=locked_session, pid_session=process_sessio
             need(current["created_timestamp"] == instance["created_timestamp"], "MuMu instance changed")
             if not current["is_process_started"] and not current["is_android_started"] and gone(guest):
                 after = same_session(check, session)
-                result = {**row, "status": "locked_guest_stopped", "app_stopped": True,
+                result = {**row, "status": session["state"]+"_guest_stopped", "app_stopped": True,
                           "vm_stopped": True, "adb_no_live_device": True,
                           "app_after": app_after, "host_after": after}
                 save(p, result)
@@ -201,29 +209,84 @@ def close_locked(guest, ref, *, check=locked_session, pid_session=process_sessio
         raise Blocked("MuMu close not fully verified; inspect without repeating")
 
 
+def enter_fixed_navigation(guest, profile):
+    """One bounded non-spending navigation tap, using the existing receipt and lease."""
+    from mumu_guest import FIXED_TEXT, TITLE_TEXT, checked_png, reviewed_start_text, gesture
+    rect, point = FIXED_TEXT[profile]
+    frame = guest.capture()
+    _, glyph = checked_png(frame[1], rect, profile)
+    if profile == TITLE_TEXT:
+        need(reviewed_start_text(glyph), "Expected the verified GF2 start label; inspect the guest frame")
+    receipt = record_frame(guest.root, frame, rect, profile)
+    return gesture(guest.root, guest, "tap", receipt["probe"], point,
+                   reviewed=True, navigation=True, item=None)
+
+
+def enter_title(guest):
+    from mumu_guest import TITLE_TEXT
+    return enter_fixed_navigation(guest, TITLE_TEXT)
+
+
+def enter_commission(guest):
+    from mumu_guest import COMMISSION_TEXT
+    return enter_fixed_navigation(guest, COMMISSION_TEXT)
+
+
+def close_idle_manager(guest):
+    cli = guest.cfg["mumu_cli"]
+    with exclusive_lock(guest.root/"state/pipeline.lock"):
+        stop(guest.root)
+        rows = json.loads(guest.command([cli,"info","-v","all"]))
+        if not isinstance(rows,dict) or not rows or not all(
+                row.get("error_code")==0 and row.get("is_android_started") is False
+                and row.get("is_process_started") is False for row in rows.values()):
+            return {"closed":False,"reason":"other_or_unverified_instance"}
+        result = json.loads(guest.command([cli,"main","close"]))
+        need(result.get("errcode")==0, "MuMu manager close request failed")
+        query = [str(Path(os.environ["SystemRoot"])/"System32"/"tasklist.exe"),
+                 "/FI","IMAGENAME eq MuMuNxMain.exe","/FI",f"SESSION eq {process_session(os.getpid())}",
+                 "/FO","CSV","/NH"]
+        for _ in range(10):
+            processes = csv.reader(guest.command(query).decode("ascii",errors="replace").splitlines())
+            if not any(row and row[0].lower()=="mumunxmain.exe" for row in processes):
+                return {"closed":True}
+            time.sleep(1)
+        return {"closed":False,"reason":"manager_still_running"}
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("session", "start", "resume-boot", "close"))
+    p.add_argument("action", choices=("session","start","resume-boot","close",
+                                      "start-guest","resume-guest","enter-title","enter-commission","close-guest"))
+    p.add_argument("--close-idle-manager", action="store_true", help="On handoff, also close the manager if every VM is stopped")
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
     p.add_argument("--partial-close-reason", help="Separately authorized incomplete cleanup, not daily success")
     a = p.parse_args(argv)
     try:
-        need(a.action == "close" or a.partial_close_reason is None, "partial close reason is for close only")
+        closing = a.action in ("close","close-guest")
+        need(closing or (a.partial_close_reason is None and not a.close_idle_manager), "close options require a close action")
+        need(closing or (a.probe_proof is None and not a.reviewed_frame),
+             "external proof options are only accepted by a close action")
         if a.action == "session":
             result = locked_session()
         else:
             require_execution("gf2")
             guest = Guest(ROOT, "gf2", config("gf2"))
-            if a.action in ("start", "resume-boot"):
-                result = start_locked(guest, resume=a.action == "resume-boot")
+            check = host_session if a.action.endswith("-guest") else locked_session
+            if a.action == "enter-title":
+                result = enter_title(guest)
+            elif a.action == "enter-commission":
+                result = enter_commission(guest)
+            elif not closing:
+                result = start_locked(guest, resume=a.action in ("resume-boot","resume-guest"), check=check)
             else:
                 need(a.probe_proof and a.reviewed_frame, "fresh reviewed GF2 probe is required")
                 from mumu_daily import gf2_daily_completion
-                result = close_locked(guest, a.probe_proof, completion_check=gf2_daily_completion,
+                result = close_locked(guest, a.probe_proof, check=check, completion_check=gf2_daily_completion,
                                       partial_reason=a.partial_close_reason)
+                if a.close_idle_manager: result["manager"] = close_idle_manager(guest)
         print(json.dumps(result, ensure_ascii=False))
-        return 0
+        return 3 if result.get("status") == "unknown_after_submission" else 0
     except (Blocked, OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         print(json.dumps({"status": "blocked", "reason": str(exc)}, ensure_ascii=False))
         return 2

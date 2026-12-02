@@ -1,0 +1,38 @@
+{
+  "fire": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/9/98/9bttrzc68nkv2ktoghm0js085h679m2.png/30px-Tex_icon_petelem_fire.png",
+    "sha256": "0ce09261b4b962c51e87af811d1150bd790811b0e42ef5acdce3ea6c7ea27368"
+  },
+  "wind": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/7/74/hmkgwvnagrtqziemzz3uzbt6vof9yzw.png/30px-Tex_icon_petelem_wind.png",
+    "sha256": "3773215db7fa24bd803e3a77a547082893c17a905f6f54413b1d3a81061be4b7"
+  },
+  "earth": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/1/1e/btm3div05auvdp301mz154g3r9sslsp.png/30px-Tex_icon_petelem_earth.png",
+    "sha256": "220fb922c2fbc7fee85623a649cd33dc6dc916dcb80e31a5c2b83f30f74d2121"
+  },
+  "wood": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/8/8d/t1nq0pkgu0cy1eix96gbjmpf0wgd6r9.png/30px-Tex_icon_petelem_wood.png",
+    "sha256": "b76beef7a95c0044c8ab12b681f65b33bcb38f75dbb172095c1ae730bfe72602"
+  },
+  "ice": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/0/00/o3175qc1e76ahd6ct1959rfoemvp0ma.png/30px-Tex_icon_petelem_ice.png",
+    "sha256": "c70328eb47fed523f7c0cc85c0ea13d590f68155f30ebf6197cc832b9cb36b02"
+  },
+  "water": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/4/48/hfh2id4hu9a14w1ce6p3u9uei5ywq21.png/30px-Tex_icon_petelem_water.png",
+    "sha256": "5254eaea1bd53735215ea3d6953d81dd60f8c777603df4f536bfeb97281a87e0"
+  },
+  "thunder": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/4/40/0s8f2p2lr73usjk4y8ph7tk1mnvfhf9.png/30px-Tex_icon_petelem_thunder.png",
+    "sha256": "5a1045719e3f97bf259ffb649f5adc72a67c2b90bf50afa38e43fab86bfa6401"
+  },
+  "light": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/2/29/8jvm7o7kdlwvammk1n6teyv0e8oyqrd.png/30px-Tex_icon_petelem_light.png",
+    "sha256": "c8259e58bc986362d2e66851d7a439bb690e84dd66765354b86a246ebeefe0c2"
+  },
+  "dark": {
+    "url": "https://patchwiki.biligame.com/images/ap/thumb/2/28/muvqs6nyzp9t2967f8x7kgop8kzoubd.png/30px-Tex_icon_petelem_dark.png",
+    "sha256": "d3990dfebbcfef023f0a629f18f02fd687b3768b506bd339c5a8a5012b514fc7"
+  }
+}

@@ -91,7 +91,7 @@ ITEMS = {
                "tail": ("prior_transfer_list same_region correct_claimable_state", "tail_status_and_balance_verified"),
                "recycle": ("remote_collection_only same_region", "recycle_rewards_verified"),
            }.items() for region in ("valleyiv", "wuling")},
-        **{f"valley-gift-{gift}": ("exact_discount_minus_80 reviewed_single_valley_gift", "gift_and_balance_delta_verified")
+        **{f"valley-gift-{gift}": ("visible_positive_discount reviewed_single_valley_gift", "gift_and_balance_delta_verified")
            for gift in ("breeze-of-kjersch", "tidestone-specimen", "simonch-shawl", "frontiers-watch",
                         "aurylene-camera", "cosmic-gate-puzzle", "surfing-festival-ticket")},
         **{f"delivery-{site}": ("approved_warehouse_node current_order_and_reserve_review quick_transfer_only",

@@ -15,6 +15,8 @@ policies/ 中的任务计划、允许节点和完整性记录，以及 scripts/ 
 
 ## 分发范围
 
+云蓝原适配在运行时使用外部 AZP fork 的 CloudShell 和轮盘识别，以及 AzurAssistant 的地图特征、节点模板和 ok-ap 的领取回执模板。这些第三方二进制和图像保存在本地工具目录。游戏内探索徽标使用奇波联盟 BWIKI 展示的元素图像作参考。仓库保留资源版本、校验值和测量得到的路线坐标。[AzurAssistant](https://github.com/1848639272/AzurAssistant) · [ok-ap](https://github.com/longer-sausage/ok-ap) · [奇波联盟 BWIKI](https://wiki.biligame.com/ap/%E5%A5%87%E6%B3%A2%E4%B8%80%E8%A7%88) · [攻略录像](https://www.bilibili.com/video/BV1PsymzqEe1/) · [社区互动地图](https://ap-map.csxylic.com/)
+
 仓库仅分发源代码、配置模板、文档和离线测试，不包含第三方 EXE/DLL、SDK 安装包、字体、模型、游戏素材、截图或账号数据。下载器从上游官方 release 获取独立软件包，不重新托管或修改下载包。下载后的依赖、其附带组件及素材仍受各自许可证约束，重新分发前应检查相应包内声明与源码提供义务。
 
 AGPL v3 对修改、分发以及通过网络与用户交互的修改版本设有义务；请阅读完整条款。MaaFramework 的 LGPL 不自动授予其他组件的权利。游戏名称、商标、客户端及素材归各自权利人所有；开源许可不代表获得游戏运营方对自动化行为的许可。

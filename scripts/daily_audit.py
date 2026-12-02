@@ -191,6 +191,8 @@ def audit(day=None, root=ROOT, state=None):
     if day >= '2026-11-19':
         from endfield_extra_audit import audit as extra_audit
         rows.extend(extra_audit(root,day)['stages'])
+    from endfield_mxu_audit import merge_stages
+    merge_stages(rows,root,day)
     pending=[r['stage'] for r in rows if r['status']!='recorded_verified']
     return {'schema':1,'game_day':day,'mode':'read_only','all_required_stages_recorded_verified':not pending,
             'stages':rows,'blocked_stages':pending,'next_review':pending[0] if pending else None,

@@ -1,0 +1,378 @@
+{
+  "schema": 1,
+  "retry": {
+    "read_only_retries": 1,
+    "delay_seconds": 2,
+    "write_retry": "only_explicit_pre_submission"
+  },
+  "games": {
+    "endfield": {
+      "transport": "pc",
+      "steps": [
+        {
+          "id": "launch",
+          "adapter": "endfield-launch"
+        },
+        {
+          "id": "safe-maintenance",
+          "adapter": "mxu"
+        },
+        {
+          "id": "inventory",
+          "adapter": "mxu"
+        },
+        {
+          "id": "recover-activity-rewards",
+          "adapter": "mxu"
+        },
+        {
+          "id": "visit-friends",
+          "adapter": "mxu"
+        },
+        {
+          "id": "dijiang-cabins",
+          "adapter": "mxu"
+        },
+        {
+          "id": "environment-monitoring",
+          "adapter": "mxu"
+        },
+        {
+          "id": "elastic-sell",
+          "adapter": "mxu"
+        },
+        {
+          "id": "elastic-buy",
+          "adapter": "mxu"
+        },
+        {
+          "id": "tail-valleyiv",
+          "adapter": "extra",
+          "phase": "tail",
+          "region": "valleyiv"
+        },
+        {
+          "id": "tail-wuling",
+          "adapter": "extra",
+          "phase": "tail",
+          "region": "wuling"
+        },
+        {
+          "id": "gift-breeze_of_kjersch",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "breeze_of_kjersch"
+        },
+        {
+          "id": "gift-tidestone_specimen",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "tidestone_specimen"
+        },
+        {
+          "id": "gift-simonch_shawl",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "simonch_shawl"
+        },
+        {
+          "id": "gift-frontiers_watch",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "frontiers_watch"
+        },
+        {
+          "id": "gift-aurylene_camera",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "aurylene_camera"
+        },
+        {
+          "id": "gift-cosmic_gate_puzzle",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "cosmic_gate_puzzle"
+        },
+        {
+          "id": "gift-surfing_festival_ticket",
+          "adapter": "extra",
+          "phase": "gifts",
+          "region": "valleyiv",
+          "unit": "surfing_festival_ticket"
+        },
+        {
+          "id": "transfer-OriginiumSciencePark",
+          "adapter": "valley",
+          "unit": "OriginiumSciencePark"
+        },
+        {
+          "id": "transfer-OriginLodespring",
+          "adapter": "valley",
+          "unit": "OriginLodespring"
+        },
+        {
+          "id": "transfer-PowerPlateau",
+          "adapter": "valley",
+          "unit": "PowerPlateau"
+        },
+        {
+          "id": "transfer-WulingCity",
+          "adapter": "extra",
+          "phase": "delivery",
+          "region": "wuling",
+          "unit": "WulingCity"
+        },
+        {
+          "id": "transfer-TestArea",
+          "adapter": "extra",
+          "phase": "delivery",
+          "region": "wuling",
+          "unit": "TestArea"
+        },
+        {
+          "id": "recycle-valleyiv",
+          "adapter": "extra",
+          "phase": "recycle",
+          "region": "valleyiv"
+        },
+        {
+          "id": "recycle-wuling",
+          "adapter": "extra",
+          "phase": "recycle",
+          "region": "wuling"
+        },
+        {
+          "id": "credit-claim",
+          "adapter": "extra",
+          "phase": "credit-claim"
+        },
+        {
+          "id": "credit-Oroberyl-0",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "Oroberyl",
+          "cycle": 0
+        },
+        {
+          "id": "credit-ArsenalTicket-0",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "ArsenalTicket",
+          "cycle": 0
+        },
+        {
+          "id": "credit-refresh-0",
+          "adapter": "extra",
+          "phase": "credit-refresh",
+          "cycle": 0
+        },
+        {
+          "id": "credit-Oroberyl-1",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "Oroberyl",
+          "cycle": 1
+        },
+        {
+          "id": "credit-ArsenalTicket-1",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "ArsenalTicket",
+          "cycle": 1
+        },
+        {
+          "id": "credit-refresh-1",
+          "adapter": "extra",
+          "phase": "credit-refresh",
+          "cycle": 1
+        },
+        {
+          "id": "credit-Oroberyl-2",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "Oroberyl",
+          "cycle": 2
+        },
+        {
+          "id": "credit-ArsenalTicket-2",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "ArsenalTicket",
+          "cycle": 2
+        },
+        {
+          "id": "credit-refresh-2",
+          "adapter": "extra",
+          "phase": "credit-refresh",
+          "cycle": 2
+        },
+        {
+          "id": "credit-Oroberyl-3",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "Oroberyl",
+          "cycle": 3
+        },
+        {
+          "id": "credit-ArsenalTicket-3",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "ArsenalTicket",
+          "cycle": 3
+        },
+        {
+          "id": "credit-refresh-3",
+          "adapter": "extra",
+          "phase": "credit-refresh",
+          "cycle": 3
+        },
+        {
+          "id": "credit-Oroberyl-4",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "Oroberyl",
+          "cycle": 4
+        },
+        {
+          "id": "credit-ArsenalTicket-4",
+          "adapter": "extra",
+          "phase": "credit-buy",
+          "unit": "ArsenalTicket",
+          "cycle": 4
+        },
+        {
+          "id": "credit-review",
+          "adapter": "extra",
+          "phase": "credit-review"
+        },
+        {
+          "id": "daily-audit",
+          "adapter": "endfield-audit"
+        },
+        {
+          "id": "close",
+          "adapter": "mxu"
+        }
+      ]
+    },
+    "gf2": {
+      "transport": "mumu",
+      "steps": [
+        {
+          "id": "start-guest",
+          "adapter": "gf2-host"
+        },
+        {
+          "id": "enter-title",
+          "adapter": "gf2-host"
+        },
+        {
+          "id": "enter-commission",
+          "adapter": "gf2-host"
+        },
+        {
+          "id": "probe",
+          "adapter": "gf2-probe"
+        },
+        {
+          "id": "daily-free-box",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "weekly-free-box",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "squad-daily-supply",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "squad-duty",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "squad-duty-supply",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-collect",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-redispatch",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-weekly-5",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-weekly-10",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-weekly-15",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-weekly-25",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-stored-puzzle",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "dispatch-production",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "tea",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "breakthrough-sweep",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "event-material",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "cooking",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "watering",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "commission-rest-rewards",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "prewar-signin",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "daily-rewards",
+          "adapter": "gf2-ledger"
+        },
+        {
+          "id": "verify-complete",
+          "adapter": "gf2-audit"
+        },
+        {
+          "id": "close-guest",
+          "adapter": "gf2-host"
+        }
+      ]
+    }
+  }
+}

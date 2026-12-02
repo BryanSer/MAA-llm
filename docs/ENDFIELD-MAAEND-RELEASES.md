@@ -25,3 +25,21 @@
 - 环境监测、物资调度、仓储、信用、回收等额外项目仍须通过同日全量审计；部分完成、错误或证据不明时不发退出消息。
 
 全部通过后，只向同一启动实例的 Endfield 游戏窗口发送一次正常关闭请求，实际等到该进程退出才记为关闭。不强制结束、不重试不明请求、不关闭 MaaEnd、启动器或其他游戏。旧回执若未记录启动进程身份，不能追认或伪写；关闭当前流程未做真实满档验收，退出行为由离线测试覆盖。
+
+## PC 启动及超时核对（v3.3.0）
+
+默认只预览：`python scripts/endfield_mxu_launch.py plan --transport pc`。可另加 `--launcher <官方 Games.exe>`、`--app <已安装 MaaEnd>` 和 `--runtime <既有执行目录>`，不创建空账来补跑。
+
+1. `launcher --transport pc --execute` 只请求打开厂商签名有效的 Games.exe。用 `status --transport pc` 区分没有进程、只有进程、窗口出现；不能将窗口句柄或启动请求当登录。已有游戏窗口无需再次启动。
+2. `maaend --transport pc --execute` 仅启动受审 v3.3.0 可执行文件，先核对可见官方启动器或已启动游戏。若正常 Windows 提示要求确认，由用户处理；不代点、不提升、不改系统设置。
+3. 人工确认官方启动器可正常操作、没有更新/验证/登录或权限提示，才用 `game --transport pc --execute --launcher-reviewed` 请求 MaaEnd 原生 LaunchGamePC 一次。只复用同会话、已核对的「鹰角启动器」窗口和同一安装的本机监听，无任意执行文件、固定国服、关闭自动修改游戏设置。每游戏日先独占记录再提交。
+4. HTTP 超时不证明失败，也不允许再发。使用 `recover --transport pc` 只读核对当次新增启动日志和真实 Endfield Unity 窗口；它不会重发、点击、关闭或重写回执。未同时确认日志和窗口为结果未核实，不能直接重复启动。游戏窗口可见仍须新鲜游戏世界画面确认账号和无弹窗；更新、登录、安全桌面或白屏则停。
+5. 正常日常仅对提交前的已知临时截图/控制器超时，在同一 MaaEnd 仍持有监听、独立实例确认已清掉且无任务账时，返回允许上层单次复查的提示。任务 POST 一旦尝试，即使 HTTP 超时也不可重发。
+
+## 两地区远程回收（v3.3.0）
+
+先 `python scripts/endfield_extras.py --transport pc --mxu --phase recycle --region valleyiv` 预览；武陵另选 `wuling`。每份五分钟内的现场审核须包含 `region_screen_reviewed`（准确地区键）、`gathering_reminders_reviewed: true` 和实际 `recycle_available`。未收取前已看到该区确无可领的回收站时，只用 `--observe` 和 `outcome: "nothing_collectible"`，不发输入。
+
+有可收取项且已确认当前区域，按现有 MXU 附宿主窗口和进程绑定参数执行；单次仅执行选定地区、走官方远程收取任务。任务回调不等于领取：`--verify ... --outcome collected --evidence <新PNG> --review <结果JSON>` 需同地区、当前已无可收取项、实际获得奖励的审核（`reward_received_reviewed: true`），并绑定证据散列。区域仍有待领、未看到奖励或提交后结果不明，保留未验收状态，不在同游戏日重试。适配、日志超时和防重已离线测试；新版入口本身尚未触发实机领取。
+
+执行顺序、实跑漏项与安全补领奖入口见 [终末地 PC 日常验收清单](ENDFIELD-PC-CHECKLIST.md)。

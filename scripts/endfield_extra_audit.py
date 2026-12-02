@@ -13,14 +13,61 @@ def png(value,root):
     p=within(value["path"],root);b=p.read_bytes()
     if len(b)<24 or not b.startswith(b"\x89PNG\r\n\x1a\n") or struct.unpack("!II",b[16:24])!=(1280,720) or sha(p)!=value["sha256"]:
         raise ValueError("Missing/changed 1280x720 evidence")
+
+CREDIT_LIMITED = {"unaffordable", "budget_limit", "item_price_limit", "refresh_unaffordable",
+                  "refresh_budget_limit", "reviewed_policy_stop"}
+
+
+def recorded_credit(p, link, run, root, current_day):
+    """Check the native v3.3 credit receipts already present in the shared runtime."""
+    receipt = within(link["receipt"], run)
+    if receipt != run/"native-receipt.json" or link.get("status") != "verified" or sha(receipt) != link.get("sha256"):
+        raise ValueError("Credit receipt binding mismatch")
+    r = read(receipt)
+    if (r.get("game"), r.get("game_day"), r.get("schema"), r.get("version"), r.get("framework"), r.get("status")) != (
+            "endfield", current_day, "endfield-credit-supervised-v330", "v3.3.0", "v6.0.0-beta.3", "verified"):
+        raise ValueError("Unexpected credit receipt")
+    scope = ".".join([r["phase"], "global", r["unit"] or "all", str(r["cycle"])])
+    if (r["scope"] != scope or not r["phase"].startswith("credit-") or
+            p != Path(root).resolve()/"state"/f"endfield-extras-{current_day}-{scope}.attempt.json"):
+        raise ValueError("Incorrect credit scope")
+    before = r["review"]
+    if before.get("supervised") is not True or any(before[k] != r[k] for k in ("phase","game_day","cycle","unit")):
+        raise ValueError("Credit review mismatch")
+    proofs = r["proofs"]
+    if proofs["before"] != before["evidence"]: raise ValueError("Credit evidence mismatch")
+    for proof in proofs.values(): png(proof, root)
+    if r.get("observation_only"):
+        if r["reserved_cost"] != 0 or r["outcome"] not in (
+                "sold_out","not_on_shelf","nothing_claimable","daily_limit_used_up",*CREDIT_LIMITED):
+            raise ValueError("Invalid credit observation")
+    else:
+        ids = r["response"]["taskIds"]; state = r["native_state"]; key = r["request"]["selected_task_id"]
+        if (len(ids) != 1 or type(ids[0]) is not int or state["pending_task_ids"] != ids or
+                state["overall_status"] != "Succeeded" or state["mappings"] != {str(ids[0]):key} or
+                state["statuses"] != {key:"succeeded"} or r["after_facts"].get("visually_confirmed") is not True
+                or "after" not in proofs or type(r["reserved_cost"]) is not int or r["reserved_cost"] < 0):
+            raise ValueError("Unverified credit transaction")
+        expected = before["balance"] - r["reserved_cost"] + r["after_facts"].get("awarded",0)
+        if r["after_facts"]["balance_after"] != expected: raise ValueError("Credit delta mismatch")
+    return {**r, "run_dir":str(run), "receipt_path":str(receipt)}
+
 def validate_record(ledger,root,current_day):
-    p=within(ledger,root);l=read(p);run=within(l["run_dir"],Path(root)/"runs");s=run/"summary.json";r=read(s)
+    p=within(ledger,root);l=read(p);run=within(l["run_dir"],Path(root)/"runs")
+    if l.get("schema") == "endfield-credit-supervised-v330":
+        return recorded_credit(p,l,run,root,current_day)
+    s=run/"summary.json";r=read(s)
     if l.get("status")!="verified" or l.get("summary_sha256")!=sha(s):raise ValueError("Unverified/changed ledger")
-    if r.get("schema")!="endfield-extras-v1" or r.get("game")!="endfield" or r.get("game_day")!=current_day:
+    if r.get("game")!="endfield" or r.get("game_day")!=current_day:
         raise ValueError("Wrong schema/game/day")
-    if r.get("policy_sha256")!=sha(Path(__file__).with_name("endfield-extra-policy.json")):
+    # The old digest identifies real, immutable exact-80%-only receipts.
+    if r.get("policy_sha256") not in {sha(Path(__file__).with_name("endfield-extra-policy.json")),
+                                       "c5e4aa6e30f262fb18c5ca25ab3d9f0a3b6f77c5e6464f4948b1fac5b01b26b8"}:
         raise ValueError("Receipt policy changed")
-    if r.get("maa_version")!="v3.1.0" or r.get("framework_version")!="v5.16.1":
+    version = (r.get("schema"), r.get("maa_version"), r.get("framework_version"))
+    if version == ("endfield-extras-mxu-v1","v3.3.0","v6.0.0-beta.3"):
+        if r["phase"] not in ("gifts","recycle") and not r["phase"].startswith("credit-"): raise ValueError("Unsupported MXU extra")
+    elif version != ("endfield-extras-v1","v3.1.0","v5.16.1"):
         raise ValueError("Version mismatch")
     if r.get("status")!="verified" or r.get("verified") is not True or r.get("error") or r.get("safety_errors"):
         raise ValueError("Receipt not safely verified")
@@ -39,8 +86,8 @@ def validate_record(ledger,root,current_day):
     if type(r.get("reserved_cost")) is not int or r["reserved_cost"]<0:raise ValueError("Invalid budget")
     png(rev["evidence"],root);png(r["verification_evidence"],root)
     if r.get("observation_only"):
-        permitted={"sold_out","no_exact_discount","already_transferred","cooldown","pending_acceptance",
-          "pending_delivery","nothing_claimable","nothing_collectible","unaffordable","daily_limit_used_up","budget_limit","insufficient_stock"}
+        permitted={"sold_out","no_exact_discount","not_discounted","not_on_shelf","already_transferred","cooldown","pending_acceptance",
+          "pending_delivery","nothing_claimable","nothing_collectible","daily_limit_used_up","insufficient_stock",*CREDIT_LIMITED}
         if r.get("submission_attempted") or r["outcome"] not in permitted or r["reserved_cost"]!=0:
             raise ValueError("Observation cannot assert resource use")
     else:
@@ -55,6 +102,15 @@ def validate_record(ledger,root,current_day):
             raise ValueError("Task mapping mismatch")
         if r.get("submission_attempted") is not True or r.get("automation_succeeded") is not True:
             raise ValueError("Missing execution proof")
+    if version[0] == "endfield-extras-mxu-v1" and r["phase"] == "recycle":
+        from endfield_extras import verify_recycle_review, verify_mxu_effect
+        observed = r.get("observation_only") is True
+        verify_recycle_review(r["region"], rev, empty=observed)
+        if observed:
+            if r["outcome"] != "nothing_collectible" or rev.get("outcome") != r["outcome"]:
+                raise ValueError("Invalid empty-region observation")
+        else:
+            verify_mxu_effect(r, r["outcome"], r.get("result_review"), r["verification_evidence"])
     if r["phase"]=="delivery" and r.get("tail_payment_received") is True:
         raise ValueError("Transfer is not tail-payment receipt")
     return r
@@ -95,10 +151,14 @@ def audit(root,current_day):
         p=root/"state"/("endfield-extras-"+current_day+"-"+key+".attempt.json")
         try:
             r=validate_record(p,root,current_day)
-            row.update(status="recorded_verified",outcome=r["outcome"],receipt=str(Path(r["run_dir"])/"summary.json"))
-            if r["outcome"] in ("budget_limit","insufficient_stock"):
+            row.update(status="recorded_verified",outcome=r["outcome"],receipt=r.get("receipt_path",str(Path(r["run_dir"])/"summary.json")))
+            if r["phase"] == "gifts" and r["outcome"] == "no_exact_discount":
+                row.update(status="review_required",reason="Only the historical exact discount was checked")
+            partial_gift = (r["phase"] == "gifts" and (r["outcome"] == "unaffordable" or
+                r["outcome"] == "purchased" and r["review"].get("stock",0) > r["review"]["quantity"]))
+            if partial_gift or r["outcome"] in ("budget_limit","insufficient_stock") or (group == "credit" and r["outcome"] in CREDIT_LIMITED):
                 row["status"]="recorded_limited"
-                row["reason"]="Known resource limit; do not claim full daily completion"
+                row["reason"]="Known resource or reviewed stop limit; do not claim full daily completion"
             if r["phase"]=="delivery":row["tail_payment"]="pending is not paid"
             if r["phase"]=="tail":
                 row["tail_payment"]="Daily check/claim only; not all orders settled"

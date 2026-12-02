@@ -138,134 +138,6 @@
       "서핑대회 입장권"
     ]
   },
-  "gift_count_controls": {
-    "AutoStockStapleGoodsBreezeOfKjerschValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsBreezeOfKjerschExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsTidestoneSpecimenValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsTidestoneSpecimenExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsSimonchShawlValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsSimonchShawlExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsFrontiersWatchValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsFrontiersWatchExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsAuryleneCameraValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsAuryleneCameraExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsCosmicGatePuzzleValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsCosmicGatePuzzleExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsSurfingFestivalTicketValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 > {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    },
-    "AutoStockStapleGoodsSurfingFestivalTicketExcludeValidate": {
-      "recognition": {
-        "param": {
-          "custom_recognition_param": {
-            "expression": "999999 <= {AutoStockStapleGoodsCountValidate}"
-          }
-        }
-      }
-    }
-  },
   "depots": {
     "valleyiv": [
       "OriginiumSciencePark",
@@ -762,9 +634,8 @@
     "resource/pipeline/nodes.json": "89a97aba3eb1a1fc96ffb9d9778309eb3d1b1d69908dd713b02a884e66ef2b85"
   },
   "limits": {
-    "gift_quantity_each": 10,
-    "gift_unit_price": 6000,
-    "gift_daily_bills": 420000,
+    "gift_purchase_quantity": "all_affordable_stock",
+    "gift_discount_label": "^-(100|[1-9][0-9]?)\\s*%$",
     "cargo_quantity_per_depot": 6000,
     "credit_daily_spend": 2000,
     "credit_item_max_price": 400,

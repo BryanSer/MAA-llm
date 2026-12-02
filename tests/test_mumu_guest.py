@@ -41,6 +41,41 @@ def glyph_png(background=180, dx=0, kind="left"):
             chunk(b"IDAT",zlib.compress(b"".join(rows)))+chunk(b"IEND",b""))
 
 
+class CommissionTextTest(unittest.TestCase):
+    def test_stable_bright_shape_allows_boundary_noise_but_not_dimmed_or_moved(self):
+        # Generic synthetic two-component mask, not game artwork. Calibrate this
+        # fixture locally only; production keeps independent reviewed digests.
+        w, h = 87, 50
+        pixels = [0] * (w * h)
+        core = [y*w+x for y in range(8, 33) for x in
+                (*range(17, 25), *range(64, 71))]
+        for i in core:
+            pixels[i] = 205
+        for x in range(25, 30):
+            pixels[9*w+x] = 195
+        expected_bright = g.pixel_mask_digest(core)
+        expected_coarse = g.occupied_tiles_digest(
+            (i for i, v in enumerate(pixels) if v>=195), w, h)
+        varied = pixels.copy()
+        varied[9*w+25] = 194
+        varied[10*w+25] = 195
+        with patch.object(g,"COMMISSION_BRIGHT_CORE",expected_bright), patch.object(
+            g,"COMMISSION_COARSE",expected_coarse
+        ):
+            first = g.commission_text(w,h,pixels)
+            second = g.commission_text(w,h,varied)
+            self.assertNotEqual(first["digest"],second["digest"])
+            self.assertTrue(g.same_control(g.COMMISSION_TEXT,first,second))
+            dimmed = [int(v*0.6) for v in pixels]
+            shifted = [0] + pixels[:-1]
+            wrong_shape = pixels.copy()
+            wrong_shape[8*w+18] = 0
+            wrong_shape[9*w+23] = 200
+            for blocked in (dimmed,shifted,wrong_shape,pixels[:-1]):
+                with self.assertRaises(g.Blocked):
+                    g.commission_text(w,h,blocked)
+
+
 class GuestCliTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

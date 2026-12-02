@@ -1,30 +1,30 @@
 """Supervised Endfield additions. Preview is offline; no automatic retry."""
 from __future__ import annotations
-import argparse, copy, datetime as dt, hashlib, json, re, struct, time, uuid
+import argparse, copy, datetime as dt, hashlib, json, re, struct, time, unicodedata, uuid
 from pathlib import Path
 from endfield_common import (ROOT, APP, VERSION, FRAMEWORK, day, now, instance_id,
     read, digest, atomic_json, exclusive_lock, check_stop, local_versions, request,
     live_versions, idle_states, capture, log_position, collect_log, safety_errors, task_body)
 from endfield_safe import state_success
 
-POLICY_SHA256 = "c5e4aa6e30f262fb18c5ca25ab3d9f0a3b6f77c5e6464f4948b1fac5b01b26b8"
+POLICY_SHA256 = "df5a475909fd1897759a9baea1b8289378a7a0ca9cf81dd29fbc82de69feac86"
 PHASES = ("gifts", "delivery", "tail", "recycle", "credit-claim", "credit-buy", "credit-refresh", "credit-review")
 CREDIT_STOP = ("AutoGetCredits", "CreditShoppingBuyPriority2", "CreditShoppingBuyPriority3",
     "CreditShoppingBuyBlacklist", "CreditShoppingPrudentRefresh",
     "CreditShoppingRefreshCountReached", "CreditShippingCanNotToBuy", "RefreshItem")
 OUTCOMES = {
-    "gifts": ("purchased", "sold_out", "no_exact_discount"),
+    "gifts": ("purchased", "sold_out", "not_discounted", "unaffordable"),
     "delivery": ("transferred_pending", "already_transferred", "cooldown", "insufficient_stock"),
     "tail": ("claimed", "pending_acceptance", "pending_delivery", "nothing_claimable"),
     "recycle": ("collected", "nothing_collectible"),
     "credit-claim": ("claimed", "nothing_claimable"),
-    "credit-buy": ("purchased", "sold_out", "unaffordable", "budget_limit"),
+    "credit-buy": ("purchased", "sold_out", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"),
     "credit-refresh": ("refreshed",),
-    "credit-review": ("daily_limit_used_up", "budget_limit"),
+    "credit-review": ("daily_limit_used_up", "budget_limit", "refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"),
 }
-NO_ACTION = {"sold_out", "no_exact_discount", "already_transferred", "cooldown",
+NO_ACTION = {"sold_out", "not_discounted", "not_on_shelf", "already_transferred", "cooldown",
              "pending_acceptance", "pending_delivery", "nothing_claimable",
-             "nothing_collectible", "unaffordable", "daily_limit_used_up", "budget_limit", "insufficient_stock"}
+             "nothing_collectible", "unaffordable", "daily_limit_used_up", "budget_limit", "item_price_limit", "refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop", "insufficient_stock"}
 
 def policy():
     p = Path(__file__).with_name("endfield-extra-policy.json")
@@ -34,7 +34,7 @@ def policy():
 
 def scope(phase, region=None, unit=None, cycle=0):
     p = policy()
-    if phase not in PHASES or type(cycle) is not int or not 0 <= cycle <= 4:
+    if phase not in PHASES or type(cycle) is not int or not 0 <= cycle <= (100 if phase=="gifts" else 4):
         raise ValueError("Invalid phase/cycle")
     if phase == "gifts":
         if region != "valleyiv" or unit not in p["gifts"]: raise ValueError("Valley gift required")
@@ -46,13 +46,73 @@ def scope(phase, region=None, unit=None, cycle=0):
         if region is not None or unit not in p["credit_items"]: raise ValueError("Only gacha resources")
     elif region is not None or unit is not None:
         raise ValueError("Unexpected region/unit")
-    if not phase.startswith("credit-") and cycle != 0: raise ValueError("Cycle applies to credit only")
+    if phase != "gifts" and not phase.startswith("credit-") and cycle != 0: raise ValueError("Unexpected cycle")
     if phase in ("credit-claim", "credit-review") and cycle != 0: raise ValueError("Single daily phase")
     if phase == "credit-refresh" and cycle >= 4: raise ValueError("Four refreshes maximum")
     return ".".join([phase, region or "global", unit or "all", str(cycle)])
 
 def disabled():
     return {"enabled": False, "action": "Custom", "custom_action": "FalseAction", "next": [], "on_error": []}
+
+def gift_discount(label):
+    text = unicodedata.normalize("NFKC", str(label)).strip().replace("−", "-")
+    match = re.fullmatch(policy()["limits"]["gift_discount_label"], text)
+    if not match:
+        raise ValueError("A visible percentage off is required for a Valley gift")
+    return int(match[1])
+
+def gift_quantity(review, limits):
+    off = gift_discount(review.get("discount"))
+    price, stock, balance = (review.get(k) for k in ("unit_price", "stock", "balance"))
+    if any(type(n) is not int for n in (price, stock, balance)):
+        raise ValueError("Gift stock, unit price and balance must be integers")
+    if (review.get("currency") != "ValleyIVStockBills" or stock < 0 or balance < 0
+            or price < 0 or (price == 0) != (off == 100)):
+        raise ValueError("Check Valley currency, stock and actual sale price")
+    if "original_unit_price" in review:
+        original = review["original_unit_price"]
+        if type(original) is not int or original <= price or abs(original * (100-off) - 100*price) >= 100:
+            raise ValueError("Gift price disagrees with the displayed discount")
+    if limits["gift_purchase_quantity"] != "all_affordable_stock":
+        raise ValueError("Unknown gift quantity policy")
+    return min(stock, balance // price) if price else stock
+
+def gift_shelf(shelf):
+    """Allocate the observed wallet in shelf order. Re-read stock and balance before submission."""
+    p = policy()
+    balance = shelf.get("balance")
+    if (shelf.get("region") != "valleyiv" or shelf.get("currency") != "ValleyIVStockBills"
+            or type(balance) is not int or balance < 0):
+        raise ValueError("A Valley cultural shelf and its actual bill balance are required")
+    offers = shelf["offers"]
+    seen = set()
+    discounts = {}
+    for offer in offers:
+        unit = offer["unit"]
+        if unit not in p["gifts"]: raise ValueError("Unknown Valley gift")
+        tag = offer.get("discount")
+        pct = 0 if tag in (None, "", "0%", "-0%") else gift_discount(tag)
+        if (unit,pct) in seen: raise ValueError("Ambiguous repeated offer on one shelf")
+        seen.add((unit,pct))
+        if pct: discounts.setdefault(unit,[]).append(pct)
+    result = []
+    for offer in offers:
+        unit, tag = offer["unit"], offer.get("discount")
+        review = dict(offer, currency=shelf["currency"], balance=balance)
+        if tag in (None, "", "0%", "-0%"):
+            result.append(dict(unit=unit,outcome="not_discounted",quantity=0));continue
+        pct = gift_discount(tag)
+        qty = gift_quantity(review,p["limits"])
+        cost = qty * review["unit_price"]
+        group = discounts[unit]
+        cycle = pct if len(group)>1 else 0
+        result.append(dict(unit=unit,cycle=cycle,offer_discounts=group,discount=tag,
+                           stock=review["stock"],unit_price=review["unit_price"],balance_before=balance,
+                           quantity=qty,unbought=review["stock"]-qty,cost=cost,
+                           outcome="planned" if qty else ("sold_out" if not review["stock"] else "unaffordable")))
+        balance -= cost
+    return {"game":"endfield","region":"valleyiv","offers":result,"remaining_balance":balance,
+            "unreviewed_gifts":sorted(set(p["gifts"])-{unit for unit,_ in seen}),"game_action_performed":False}
 
 def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None):
     """Construct exact overrides without reading an installed game or making API calls."""
@@ -61,19 +121,37 @@ def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None
     guard = {"DotExtraEnd": {"recognition": "DirectHit", "action": "DoNothing", "next": []}}
     entry = ""
     if phase == "gifts":
-        # One product, one purchase confirmation, only the exact -80% shelf.
+        # Native 'Any' also selects full-price stock. Require the discount badge itself.
+        off = gift_discount(review["discount"]) if review.get("discount") and not review.get("outcome") else None
+        number = str(off) if off is not None else "(?:100|[1-9][0-9]?)"
+        qty, price = review.get("quantity"), review.get("unit_price")
+        if qty is None and "stock" in review and not review.get("outcome"):
+            qty = gift_quantity(review,p["limits"])
+        total = qty * price if type(qty) is int and type(price) is int else None
         ps.append({"AutoStockInStapleItemNameCultural": {"attach": {
             k: v if k == unit else False for k, v in p["gifts"].items()}}})
-        ps.append(copy.deepcopy(p["gift_count_controls"]))
+        gift_name = "AutoStockStapleGoods" + "".join(word.capitalize() for word in unit.split("_"))
         guard.update({
             "AutoStockStapleValleyIV": {"enabled": True}, "AutoStockStapleWuling": {"enabled": False},
             "AutoStockBuyItemValleyIVTaskDaily": {"enabled": False},
             "AutoStockBuyItemValleyIVTaskIndustrial": {"enabled": False},
             "AutoStockBuyItemValleyIVTaskEngravingPermit": {"enabled": False},
             "AutoStockInStapleItemDiscountsValleyIVCultural": {"recognition": {"param": {
-                "expected": ["-80"], "order_by": "Expected"}}},
+                "expected": [rf"^\s*[-−－]{number}\s*[%％]?\s*$"], "order_by": "Expected"}}},
             "AutoStockBuyItemValleyIVTaskCultural": {"max_hit": 1},
-            "AutoStockStapleQuantityControlConfirmBuy": {"max_hit": 1},
+            "AutoStockStapleQuantityControl": {"next": ["DotGiftQuantitySelection"]},
+            "DotGiftQuantitySelection": {"recognition": "And", "all_of": [gift_name],
+                "next": ["AutoStockStapleQuantityControlConfirmBuy"] if qty == 1 else ["AutoStockStapleBetterSliding"]},
+            "AutoStockStapleBetterSliding": {"enabled": True, "attach": {"TargetQuantity": qty or 1}},
+            "DotGiftQuantity": {"recognition": "OCR", "roi": [375,508,45,24],
+                "expected": [f"^{qty}$" if type(qty) is int else "(?!)"]},
+            "DotGiftTotal": {"recognition": "OCR", "roi": [921,470,179,95],
+                "expected": [f"^{total}$" if total is not None else "(?!)"]},
+            "AutoStockStapleQuantityControlConfirmBuy": {"max_hit": 1, "next": ["DotGiftReceipt"],
+                "recognition": {"type":"And", "param":{"all_of":[
+                    gift_name,
+                    "DotGiftQuantity", "DotGiftTotal", "YellowConfirmButtonType1"], "box_index":3}}},
+            "DotGiftReceipt": {"recognition":"And","all_of":["CloseRewardsButton"],"next":[]},
         })
         entry = "AutoStockStapleMain"
     elif phase == "delivery":
@@ -191,16 +269,38 @@ def validate_review(plan, review, root=ROOT, fresh=True):
                 raise ValueError("Record displayed expiry or explicitly not shown")
             if order["state"]=="unknown":
                 raise ValueError("Unknown transferred order; inspect first, never certify tail check or start new packing")
+    if phase == "credit-claim" and "opening_public_shelf_sold_out_cost" in review:
+        integer("opening_public_shelf_sold_out_cost", 0, lim["credit_daily_spend"])
     if review.get("outcome") in NO_ACTION:
         if review["outcome"] not in OUTCOMES[phase]: raise ValueError("Wrong no-action outcome")
+        if review["outcome"] == "not_on_shelf" and review.get("all_shelf_items_reviewed") is not True:
+            raise ValueError("Review the entire current credit shelf")
+        if phase == "gifts" and review["outcome"] == "sold_out" and review.get("stock") != 0:
+            raise ValueError("Verify zero remaining gift stock")
+        if phase == "gifts" and review["outcome"] == "unaffordable" and (
+                review.get("stock", 0) <= 0 or gift_quantity(review, lim) != 0):
+            raise ValueError("Verify gift stock and insufficient Valley bills")
+        if review["outcome"] == "not_discounted" and (review.get("full_price_reviewed") is not True
+                or review.get("discount") not in (None, "", "0%", "-0%")):
+            raise ValueError("Need actual full-price gift evidence")
+        if phase == "credit-buy" and review["outcome"] in {"unaffordable", "item_price_limit"}:
+            price = integer("price", 1, 2**53)
+            balance = integer("balance", 0, 2**53)
+            if review.get("currency") != "Credits":
+                raise ValueError("Credit currency required")
+            if review["outcome"] == "unaffordable" and balance >= price:
+                raise ValueError("Insufficient balance must be supported by visible price and balance")
+            if review["outcome"] == "item_price_limit" and price <= lim["credit_item_max_price"]:
+                raise ValueError("Item price does not exceed its cap")
         return 0
     if phase == "gifts":
-        qty = integer("quantity", lim["gift_quantity_each"], lim["gift_quantity_each"])
-        if review.get("discount") != "-80%" or review.get("currency") != "ValleyIVStockBills":
-            raise ValueError("Only exact -80% Valley gifts")
-        price = integer("unit_price", lim["gift_unit_price"], lim["gift_unit_price"])
-        cost = qty*price; integer("balance", cost, 2**53)
-        return cost
+        if plan["cycle"] and (gift_discount(review.get("discount")) != plan["cycle"] or
+                plan["cycle"] not in review.get("offer_discounts",[])):
+            raise ValueError("Gift offer does not match the reviewed shelf")
+        expected = gift_quantity(review, lim)
+        qty = integer("quantity", 1, expected)
+        if qty != expected: raise ValueError("Use all affordable available stock")
+        return qty * review["unit_price"]
     if phase == "delivery":
         qty = integer("quantity", 1, lim["cargo_quantity_per_depot"])
         integer("stock_quantity", qty, 2**53)
@@ -241,6 +341,10 @@ def attempted(plan, root=ROOT):
     legacy_guard(plan["game_day"], root)
     target = ledger_path(plan, root)
     if list(target.parent.glob(target.name+"*")): raise ValueError("Scope already attempted; never delete/reset ledger")
+    if plan["phase"]=="gifts":
+        prefix = target.name.rsplit(".",3)[0] + "."
+        conflicts = list(target.parent.glob(prefix+("0.attempt.json*" if plan["cycle"] else "*.attempt.json*")))
+        if conflicts: raise ValueError("A whole-item or per-discount attempt already exists")
     if plan["phase"] == "delivery" and list(target.parent.glob(
         "endfield-regional-"+plan["game_day"]+"-delivery-jobs-"+plan["region"]+".attempt.json*")):
         raise ValueError("Legacy regional delivery already attempted")
@@ -256,15 +360,19 @@ def previous(plan, root=ROOT):
     return records
 
 def preflight_budget(plan, review, root=ROOT):
+    if (plan["phase"] == "gifts" and review.get("outcome") not in NO_ACTION
+            and gift_discount(review.get("discount")) != 80):
+        raise ValueError("Only exact -80% Valley gifts may be purchased")
     cost = validate_review(plan, review, root)
     records = previous(plan, root)
     if plan["phase"] == "delivery" and not any(r["phase"]=="tail" and r["region"]==plan["region"] for r in records):
         raise ValueError("Inspect/claim this region transferred tail payments before new packing")
-    if plan["phase"] == "gifts":
-        spent = sum(r["reserved_cost"] for r in records if r["phase"] == "gifts")
-        if spent+cost > policy()["limits"]["gift_daily_bills"]: raise ValueError("Gift daily budget exceeded")
     if plan["phase"].startswith("credit-"):
+        if any(r["phase"] == "credit-review" for r in records):
+            raise ValueError("Credit is already closed for this game day")
         spent = sum(r["reserved_cost"] for r in records if r["phase"].startswith("credit-"))
+        spent += sum(r["review"].get("opening_public_shelf_sold_out_cost", 0)
+                     for r in records if r["phase"] == "credit-claim" and "review" in r)
         cap=policy()["limits"]["credit_daily_spend"]
         if spent+cost > cap: raise ValueError("Daily credit budget exceeded")
         if plan["phase"]=="credit-buy" and review.get("outcome")=="budget_limit":
@@ -284,7 +392,55 @@ def preflight_budget(plan, review, root=ROOT):
             final_cycle = max((r["cycle"]+1 for r in records if r["phase"]=="credit-refresh"),default=0)
             if any(("credit-buy",final_cycle,u) not in phases for u in policy()["credit_items"]):
                 raise ValueError("Final shelf requires both target records, even when budget is limited")
+            outcome = review["outcome"]
+            limits = policy()["limits"]
+            if outcome in {"refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"}:
+                balance = review.get("balance")
+                costs = limits["refresh_costs"]
+                if (review.get("shelf_cycle") != final_cycle or not 0 <= final_cycle < len(costs)
+                        or review.get("currency") != "Credits" or type(balance) is not int or balance < 0
+                        or review.get("next_refresh_price") != costs[final_cycle]):
+                    raise ValueError("Review the exact current shelf, balance, and next refresh price")
+                if outcome == "refresh_unaffordable" and balance >= costs[final_cycle]:
+                    raise ValueError("Next refresh is affordable")
+                if outcome == "refresh_budget_limit" and spent + costs[final_cycle] <= cap:
+                    raise ValueError("Next refresh is within recorded daily budget")
+                if outcome == "reviewed_policy_stop":
+                    if final_cycle == 0 or review.get("leave_current_shelf") is not True:
+                        raise ValueError("A confirmed refresh and explicit decision to preserve the current shelf are required")
+                    allowed = {"sold_out", "purchased", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"}
+                    if any(r["outcome"] not in allowed for r in records if r["phase"] == "credit-buy" and r["cycle"] == final_cycle):
+                        raise ValueError("Unresolved target on final shelf")
     return cost
+
+def verify_recycle_review(region, review, *, empty):
+    if (review.get("region_screen_reviewed") != region
+            or review.get("gathering_reminders_reviewed") is not True
+            or review.get("recycle_available") is not (not empty)):
+        raise ValueError("Review the exact region's gathering reminders and current remote collection availability")
+
+
+def mxu_extra_plan(phase, region, unit, cycle, instance, review):
+    """Native v3.3.0 credit, Valley gift and regional recycle scopes."""
+    if phase not in ("gifts", "recycle") and not (phase or "").startswith("credit-"):
+        raise ValueError("This MXU entry supports Valley gifts, credit shopping and regional recycle")
+    plan = make_plan(phase,region,unit,cycle,instance,review)
+    if phase == "recycle" and review:
+        verify_recycle_review(region, review, empty=review.get("outcome") == "nothing_collectible")
+    if phase == "credit-buy":
+        task = plan["tasks"][0]
+        patches = json.loads(task["pipeline_override"])
+        # v3.3's default offset belongs to its discount icon. We select by the item's own box.
+        patches[-1]["CreditShoppingBuyPriority1"]["target_offset"] = [0,0,0,0]
+        if review.get("screen") == "purchase_dialog":
+            if not review.get("exact_product_dialog_reviewed"):
+                raise ValueError("Review the exact product in the purchase dialog")
+            task["entry"] = "CreditShoppingBuyConfirm"
+        title = {"Oroberyl":"嵌晶玉","ArsenalTicket":"武库配额"}[unit]
+        patches[-1]["DotCreditProduct"] = {"recognition":"OCR","roi":[418,122,370,145],"expected":[title]}
+        patches[-1]["CreditShoppingBuyConfirm"]["recognition"]["param"]["all_of"].append("DotCreditProduct")
+        task["pipeline_override"] = json.dumps(patches,ensure_ascii=False)
+    return plan
 
 def checked_manifest():
     manifest = local_versions()
@@ -372,7 +528,7 @@ def execute(plan, review, api=request, root=ROOT):
                     "note":"Inspect exact depot/order and partially filled cargo; never restart packing automatically"}
             save(); return r,2
 
-def observe(plan, review, root=ROOT):
+def observe(plan, review, root=ROOT, *, mxu=False):
     if review.get("outcome") not in NO_ACTION: raise ValueError("Observation cannot assert a new purchase/refresh")
     if plan["game_day"] != day(): raise ValueError("Stale plan")
     with exclusive_lock(Path(root)/"state/pipeline.lock"):
@@ -380,6 +536,9 @@ def observe(plan, review, root=ROOT):
         run=Path(root)/"runs"/("endfield-additions-observed-"+uuid.uuid4().hex)
         run.mkdir(parents=True); atomic_json(run/"request.json",plan); atomic_json(run/"review.json",review)
         r=new_record(plan,review,run,cost)
+        if mxu:
+            from endfield_mxu_basic import VERSION as mxu_version, FRAMEWORK as mxu_framework
+            r.update(schema="endfield-extras-mxu-v1", maa_version=mxu_version, framework_version=mxu_framework)
         r.update(status="verified",verified=True,observation_only=True,outcome=review["outcome"],
             request_sha256=digest(run/"request.json"),review_sha256=digest(run/"review.json"),
             verification_evidence=review["evidence"],verified_at=now())
@@ -388,7 +547,7 @@ def observe(plan, review, root=ROOT):
             "run_dir":str(run),"summary_sha256":digest(run/"summary.json")},f)
         return r
 
-def verify(summary, outcome, png, root=ROOT):
+def verify(summary, outcome, png, root=ROOT, *, result_review=None):
     p=Path(summary).resolve();p.relative_to(Path(root).resolve()/"runs")
     r=read(p); plan=read(p.parent/"request.json"); target=ledger_path(plan,root)
     with exclusive_lock(Path(root)/"state/pipeline.lock"):
@@ -403,6 +562,9 @@ def verify(summary, outcome, png, root=ROOT):
         if not state_success(r["state"],plan["tasks"],r["response"]) or r.get("safety_errors"):
             raise ValueError("Task evidence mismatch")
         ev=evidence(png,fresh=True,root=root)
+        if r.get("schema") == "endfield-extras-mxu-v1":
+            verify_mxu_effect(r, outcome, result_review, ev)
+            r["result_review"] = result_review
         r.update(status="verified",verified=True,outcome=outcome,verification_evidence=ev,verified_at=now())
         if r["phase"]=="delivery":
             r["tail_payment_received"]=False
@@ -412,6 +574,41 @@ def verify(summary, outcome, png, root=ROOT):
         atomic_json(target,{"status":"verified","game_day":r["game_day"],"run_dir":str(p.parent),"summary_sha256":digest(p)})
         return r
 
+def verify_mxu_effect(record, outcome, result, evidence_after):
+    if not isinstance(result, dict) or result.get("visually_confirmed") is not True:
+        raise ValueError("Require a reviewed result, including the actual balance")
+    if result.get("evidence_sha256") != evidence_after["sha256"]:
+        raise ValueError("Result review refers to a different screen")
+    if record["phase"] == "recycle":
+        if (outcome != "collected"
+                or result.get("region_screen_reviewed") != record["region"]
+                or result.get("gathering_reminders_reviewed") is not True
+                or result.get("recycle_available") is not False):
+            raise ValueError("Verify the same region's gathering reminders and no remaining collectible station")
+        if result.get("reward_received_reviewed") is not True:
+            raise ValueError("A successful callback or empty list alone does not prove collection")
+        return
+    before = record["review"]
+    balance = result.get("balance_after")
+    if type(balance) is not int or balance < 0 or type(before.get("balance")) is not int:
+        raise ValueError("Actual balances required")
+    if outcome == "claimed":
+        awarded = result.get("awarded")
+        if type(awarded) is not int or awarded <= 0 or balance != before["balance"] + awarded:
+            raise ValueError("Claim amount does not reconcile")
+    elif outcome in ("purchased", "refreshed"):
+        if balance != before["balance"] - record["reserved_cost"]:
+            raise ValueError("Sale or refresh balance delta mismatch")
+        if outcome == "purchased" and result.get("unit") != record["unit"]:
+            raise ValueError("Purchased item does not match its scope")
+        if record["phase"] == "gifts" and (type(result.get("quantity_received")) is not int
+                or result["quantity_received"] != before["quantity"]):
+            raise ValueError("Actual gift quantity does not match the review")
+        if outcome == "refreshed" and result.get("remaining") != 3-record["cycle"]:
+            raise ValueError("Verify the new shelf and its remaining refreshes")
+    else:
+        raise ValueError("Use an observation for a no-action outcome")
+
 def main(argv=None):
     from project_paths import add_native_transport_argument, require_native_pc
     p=argparse.ArgumentParser()
@@ -419,24 +616,46 @@ def main(argv=None):
     p.add_argument("--phase",choices=PHASES);p.add_argument("--region",choices=["valleyiv","wuling"])
     p.add_argument("--unit");p.add_argument("--cycle",type=int,default=0);p.add_argument("--instance")
     p.add_argument("--review");p.add_argument("--execute",action="store_true");p.add_argument("--observe",action="store_true")
+    p.add_argument("--gift-shelf",type=Path,help="Plan all offers from a reviewed Valley shelf without game input")
     p.add_argument("--status",action="store_true");p.add_argument("--verify");p.add_argument("--outcome");p.add_argument("--evidence")
+    p.add_argument("--mxu", action="store_true", help="Use the separately reviewed v3.3.0 PC adapter for gifts/credit/recycle")
+    p.add_argument("--runtime", type=Path); p.add_argument("--app", type=Path)
+    p.add_argument("--hwnd", type=int); p.add_argument("--game-pid", type=int); p.add_argument("--maa-pid", type=int)
     a=p.parse_args(argv)
     try:
+        root = a.runtime.resolve(strict=True) if a.runtime else ROOT
+        if a.runtime and not a.mxu:
+            raise ValueError("--runtime belongs to --mxu; otherwise use MAA_RUNTIME_ROOT")
         if a.execute:
             require_native_pc("endfield",a.transport)
-        if a.status:
+        if a.gift_shelf:
+            if a.execute or a.verify or a.observe: raise ValueError("--gift-shelf is read-only")
+            result=gift_shelf(read(a.gift_shelf))
+        elif a.status:
             from endfield_extra_audit import audit
-            result=audit(ROOT,day())
+            result=audit(root,day())
         elif a.verify:
             if a.execute or a.observe: raise ValueError("Verification never executes")
-            result=verify(a.verify,a.outcome,a.evidence)
+            result=verify(a.verify,a.outcome,a.evidence,root,result_review=read(a.review) if a.review else None)
         else:
             rev=read(a.review) if a.review else {}
-            plan=make_plan(a.phase,a.region,a.unit,a.cycle,a.instance,rev)
+            if a.phase=="gifts" and rev and not rev.get("outcome") and "quantity" not in rev:
+                rev["quantity"] = gift_quantity(rev,policy()["limits"])
+            build = mxu_extra_plan if a.mxu else make_plan
+            plan=build(a.phase,a.region,a.unit,a.cycle,a.instance,rev)
             if a.execute and a.observe: raise ValueError("Choose execute or observe")
+            if a.mxu and a.execute:
+                import endfield_mxu_basic as mxu
+                if not all((a.app, a.hwnd, a.game_pid, a.maa_pid, a.review)) or rev.get("outcome") in NO_ACTION:
+                    raise ValueError("Require live app, window, process IDs and a current actionable review")
+                a.runtime = root
+                a.home_evidence = Path(rev["evidence"]["path"])
+                result = mxu.run(a, extra=plan, review=rev)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0 if result["automation_succeeded"] else 2
             if a.execute:
                 result,code=execute(plan,rev);print(json.dumps(result,ensure_ascii=False,indent=2));return code
-            result=observe(plan,rev) if a.observe else plan
+            result=observe(plan,rev,root,mxu=a.mxu) if a.observe else plan
         print(json.dumps(result,ensure_ascii=False,indent=2));return 0
     except Exception as e:
         print(json.dumps({"status":"blocked","error":str(e),"no_replay":True},ensure_ascii=False));return 2

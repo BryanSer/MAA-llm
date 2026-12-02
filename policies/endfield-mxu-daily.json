@@ -1,0 +1,339 @@
+{
+  "maa_version": "v3.3.0",
+  "framework_version": "v6.0.0-beta.3",
+  "daily_order": [
+    "safe-maintenance",
+    "inventory",
+    "visit-friends",
+    "dijiang-cabins",
+    "environment-monitoring",
+    "credit",
+    "elastic-sell",
+    "elastic-buy",
+    "valley-gifts"
+  ],
+  "native": {
+    "visit-friends": {
+      "task": "VisitFriends",
+      "entry": "VisitFriendsMain",
+      "definition_sha256": "059d84a1a4c568ce16361a1e850ec92795ad9e8d5d6deeb09ee5e17a15943689",
+      "pipeline_override": {
+        "VisitFriendsMenuScanTargetFriendOpenRemark": {
+          "enabled": false
+        },
+        "VisitFriendsMenuScanTargetFriendOpen": {
+          "enabled": true
+        },
+        "VisitFriendsMenuScanRemarkFallback": {
+          "enabled": false
+        },
+        "VisitFriendsMenuScanPriorityFallbackToRemark": {
+          "enabled": false
+        },
+        "VisitFriendsMenuScanPriorityFallbackToNormal": {
+          "enabled": false
+        },
+        "VisitFriendsMenuScanTargetFriendOpenPriority": {
+          "enabled": false
+        },
+        "VisitFriendsCheckAssistControlNexus": {
+          "recognition": "And",
+          "all_of": [
+            "VisitFriendsRecognitionItemDetailControlNexusAssist"
+          ]
+        },
+        "VisitFriendsMenuAssistControlNexusEntry": {
+          "enabled": true
+        },
+        "VisitFriendsAssistFullInit": {
+          "enabled": false
+        },
+        "VisitFriendsQuickVisitNextClue": {
+          "recognition": "DirectHit"
+        },
+        "VisitFriendsCheckAssistMFGCabin": {
+          "recognition": "And",
+          "all_of": [
+            "VisitFriendsRecognitionItemDetailMFGCabinAssist"
+          ]
+        },
+        "VisitFriendsMenuAssistMFGCabin1Entry": {
+          "enabled": true
+        },
+        "VisitFriendsMenuAssistMFGCabin2Entry": {
+          "enabled": true
+        },
+        "VisitFriendsCheckAssistGrowthChamber": {
+          "recognition": "And",
+          "all_of": [
+            "VisitFriendsRecognitionItemDetailGrowthChamberAssist"
+          ]
+        },
+        "VisitFriendsMenuAssistGrowthChamberSwipeEntry": {
+          "enabled": true
+        },
+        "VisitFriendsShipEnterStockRedistribution": {
+          "enabled": false
+        }
+      }
+    },
+    "dijiang-cabins": {
+      "task": "DijiangRewards",
+      "entry": "DijiangRewards",
+      "definition_sha256": "bd58dd4b3a355fd44c4d4c49961d10dab1a099c94697ba10a75e78e28c88d43c",
+      "pipeline_override": {
+        "DijiangRewardsFastCollectClues": {
+          "enabled": false
+        },
+        "DijiangRewardsFastCollectProduction": {
+          "enabled": false
+        },
+        "RecoveryEmotionMain": {
+          "enabled": true
+        },
+        "RecoveryEmotionCabinControlNexus": {
+          "next": [
+            "RecoveryEmotionSelectCurrentOperator"
+          ]
+        },
+        "RecoveryEmotionCabinReceptionRoom": {
+          "next": [
+            "RecoveryEmotionSelectCurrentOperator"
+          ]
+        },
+        "RecoveryEmotionCabinManufacturingI": {
+          "next": [
+            "RecoveryEmotionSelectCurrentOperator"
+          ]
+        },
+        "RecoveryEmotionCabinManufacturingII": {
+          "next": [
+            "RecoveryEmotionSelectCurrentOperator"
+          ]
+        },
+        "RecoveryEmotionCabinGrowthChamberI": {
+          "next": [
+            "RecoveryEmotionSelectCurrentOperator"
+          ]
+        },
+        "ReceptionRoomMain": {
+          "enabled": true
+        },
+        "MFGCabinMain": {
+          "enabled": true
+        },
+        "GrowthChamberMain": {
+          "enabled": true
+        },
+        "ReceptionRoomStartExchange": {
+          "enabled": false
+        },
+        "ReceptionRoomSetCluesQuickAdd": {
+          "enabled": false
+        },
+        "ReceptionRoomWaitExchangeBeforeStart": {
+          "enabled": false
+        },
+        "ReceptionRoomWaitExchangeUntilReady": {
+          "enabled": false
+        },
+        "ReceptionRoomSendCluesSendMain": {
+          "max_hit": 3,
+          "enabled": false
+        },
+        "ClueOneCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueTwoCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueThreeCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueFourCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueFiveCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueSixCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "ClueSevenCount": {
+          "expected": "^(?:[3-9]|[1-9]\\d+)$"
+        },
+        "GrowthChamberGrow": {
+          "enabled": false
+        },
+        "GrowthChamberGrowAgain": {
+          "enabled": true
+        },
+        "GrowthChamberFakeTrue": {
+          "enabled": false
+        },
+        "ReceptionRoomSendCluesQuickGiveDuplicates": {
+          "enabled": false
+        }
+      }
+    },
+    "elastic-sell": {
+      "task": "AutoSell",
+      "entry": "AutoSellMain",
+      "definition_sha256": "836478fdd6f6f6b773cac063ead0b1ffa8acd40fae839cdff86e76ebb4583ade",
+      "pipeline_override": {
+        "AutoSellScanValleyIVMain": {
+          "enabled": true
+        },
+        "AutoSellExecuteValleyIVMain": {
+          "enabled": true,
+          "custom_action_param": {
+            "region": "ValleyIV",
+            "moderate_price": 4600,
+            "large_price": 5000,
+            "massive_price": 5300
+          }
+        },
+        "AutoSellTicketValleyIVOverflow": {
+          "custom_recognition_param": {
+            "expression": "30000000 < {AutoSellOwnTicketCountRecognition}",
+            "focus_matched_resolved_expression": true
+          }
+        },
+        "AutoSellScanWulingMain": {
+          "enabled": true
+        },
+        "AutoSellExecuteWulingMain": {
+          "enabled": true,
+          "custom_action_param": {
+            "region": "Wuling",
+            "moderate_price": 4600,
+            "large_price": 5000,
+            "massive_price": 5300
+          }
+        },
+        "AutoSellTicketWulingOverflow": {
+          "custom_recognition_param": {
+            "expression": "30000000 < {AutoSellOwnTicketCountRecognition}",
+            "focus_matched_resolved_expression": true
+          }
+        },
+        "AutoSellFriendsPricesExpectedBuySlide": {
+          "attach": {
+            "TargetQuantity": 320
+          }
+        }
+      }
+    },
+    "elastic-buy": {
+      "task": "AutoStockpile",
+      "entry": "AutoStockpileMain",
+      "definition_sha256": "e125b462795f5b3e853ddb29f265d0c2517b1b983c1c0bdaf4ae6d8e5a05826a",
+      "pipeline_override": {
+        "AutoStockpileAttach": {
+          "attach": {
+            "server_time": 8,
+            "allow_data_upload": false,
+            "min_buy": false
+          }
+        },
+        "AutoStockpileEnterRegionalDevelopment": {
+          "enabled": false
+        },
+        "AutoStockpileGetUid": {
+          "enabled": false
+        },
+        "AutoStockpileElasticValleyIV": {
+          "enabled": true
+        },
+        "AutoStockpileElasticWuling": {
+          "enabled": true
+        }
+      }
+    },
+    "environment-monitoring": {
+      "task": "EnvironmentMonitoring",
+      "entry": "EnvironmentMonitoringMain",
+      "definition_sha256": "3c6a7ae2e8ca2fb5d997f58ed956bd2e9dc3306aac908344f1ed1341d3f0a109",
+      "pipeline_override": {},
+      "terminals": [
+        "城郊监测终端",
+        "首墩监测终端"
+      ]
+    }
+  },
+  "extra_definitions": {
+    "credit": "60058962dfe46b9e0220941a1c2082a05dd1632467d003485342370646770b2f",
+    "gifts": "e7c30bc02775705f3683dcd73ac9d4939baedaf6c246373d7f29fef50420e37c"
+  },
+  "activity_goal": 100,
+  "claimed_tiers": [
+    20,
+    40,
+    60,
+    80,
+    100
+  ],
+  "handoff": {
+    "order": [
+      "arknights",
+      "gf2",
+      "endfield"
+    ],
+    "arknights": "mumu",
+    "gf2": "mumu",
+    "endfield": "pc",
+    "gf2_title_action": "enter-title",
+    "gf2_close_action": "close-guest",
+    "close_idle_manager": true,
+    "pc_authorization": "interactive_uac",
+    "pc_foreground_required": true
+  },
+  "navigation": {
+    "enter-game": {
+      "entry": "DailyTitleContinue",
+      "pipeline_override": {
+        "DailyTitleContinue": {
+          "recognition": "OCR",
+          "roi": [
+            1080,
+            345,
+            195,
+            65
+          ],
+          "expected": [
+            "点击任意位置继续"
+          ],
+          "action": "Click",
+          "max_hit": 1,
+          "next": []
+        }
+      }
+    },
+    "daily-handbook": {
+      "entry": "SceneEnterMenuOperationalManualDaily",
+      "pipeline_override": {}
+    },
+    "credit-shelf": {
+      "entry": "CreditShoppingMain",
+      "pipeline_override": {
+        "CreditShoppingInShop": {
+          "next": [
+            "DailyViewEnd"
+          ]
+        },
+        "DailyViewEnd": {
+          "action": "DoNothing",
+          "next": []
+        }
+      }
+    },
+    "valley-gift-shelf": {
+      "entry": "SceneEnterMenuRegionalDevelopmentValleyIVStockRedistribution",
+      "pipeline_override": {}
+    },
+    "wuling-monitor": {
+      "entry": "SceneEnterMenuRegionalDevelopmentWulingEnvironmentMonitoring",
+      "pipeline_override": {}
+    }
+  }
+}

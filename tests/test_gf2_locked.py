@@ -71,6 +71,40 @@ def session_of(_):
     return 1
 
 
+class CommissionEntryTests(unittest.TestCase):
+    def test_exact_fixed_scope_and_unknown_exit_code(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        frame = (None, b"fake-png", None, (1920, 1080))
+        fake = SimpleNamespace(root=Path("synthetic"), capture=lambda: frame)
+        with patch.object(gf,"Guest",return_value=fake), patch.object(gf,"config"), patch.object(
+            gf,"require_execution"
+        ) as authorized, patch.object(guest,"checked_png",return_value=((1920,1080),{})) as checked, patch.object(
+            gf,"record_frame",return_value={"probe":"synthetic-receipt"}
+        ) as record, patch.object(guest,"gesture",return_value={"status":"unknown_after_submission"}) as tap:
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                self.assertEqual(gf.main(["enter-commission"]),3)
+            self.assertEqual(json.loads(stream.getvalue())["status"],"unknown_after_submission")
+            authorized.assert_called_once_with("gf2")
+            checked.assert_called_once_with(frame[1],guest.COMMISSION_RECT,guest.COMMISSION_TEXT)
+            record.assert_called_once_with(fake.root,frame,guest.COMMISSION_RECT,guest.COMMISSION_TEXT)
+            tap.assert_called_once_with(fake.root,fake,"tap","synthetic-receipt",(1254,1002),
+                                        reviewed=True,navigation=True,item=None)
+
+    def test_non_home_frame_never_reserves_input(self):
+        from types import SimpleNamespace
+        fake = SimpleNamespace(root=Path("synthetic"), capture=lambda: (None,b"fake-png"))
+        with patch.object(guest,"checked_png",side_effect=Blocked("not home")), patch.object(
+            gf,"record_frame"
+        ) as record, patch.object(guest,"gesture") as tap:
+            with self.assertRaisesRegex(Blocked,"not home"):
+                gf.enter_commission(fake)
+            record.assert_not_called()
+            tap.assert_not_called()
+
+
 class LockedLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

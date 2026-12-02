@@ -17,7 +17,7 @@ class ExtraTests(unittest.TestCase):
     def review(self,plan,**kw):
         r={k:plan[k] for k in ("game_day","phase","region","unit","cycle")}
         r.update(supervised=True,reviewed_at=e.now(),evidence=e.evidence(self.png,root=self.root),
-            quantity=10,unit_price=6000,balance=1000000,currency="ValleyIVStockBills",discount="-80%",
+            quantity=10,stock=0 if kw.get("outcome")=="sold_out" else 10,unit_price=6000,balance=1000000,currency="ValleyIVStockBills",discount="-80%",
             cargo_checked=True,item_name="reviewed resource",transfer_available=True,stock_quantity=100000,cargo_capacity=100,item_volume=10,order_state="ready_to_pack",order_reference="visible depot cargo",orders=[{"order_reference":"existing transfer","state":"pending_acceptance","expiry_text":"reviewed expiry"}])
         r.update(kw);return r
     def merged(self,plan):
@@ -58,9 +58,17 @@ class ExtraTests(unittest.TestCase):
     def test_preview_has_no_api(self):
         with patch.object(e,"request",side_effect=AssertionError("API")):
             self.assertTrue(self.plan()["supervision_required"])
-    def test_gift_only_exact_discount_and_one_confirmation(self):
+    def test_all_discount_badges_and_one_named_confirmation(self):
+        import re
         p=self.merged(self.plan())
-        self.assertEqual(p["AutoStockInStapleItemDiscountsValleyIVCultural"]["recognition"]["param"]["expected"],["-80"])
+        pattern=p["AutoStockInStapleItemDiscountsValleyIVCultural"]["recognition"]["param"]["expected"][0]
+        for percent in range(1,101): self.assertRegex(f"-{percent}%",pattern)
+        for label in ("","-0%","80%","原价","-101%","库存-20"): self.assertIsNone(re.search(pattern,label))
+        confirmed=self.merged(self.plan(review={"discount":"-25%","quantity":3,"unit_price":22500}))
+        self.assertEqual(confirmed["DotGiftTotal"]["expected"],["^67500$"])
+        self.assertEqual(confirmed["DotGiftQuantity"]["expected"],["^3$"])
+        check=confirmed["AutoStockStapleQuantityControlConfirmBuy"]["recognition"]["param"]["all_of"]
+        self.assertIn("AutoStockStapleGoodsBreezeOfKjersch",check)
         self.assertEqual(p["AutoStockStapleQuantityControlConfirmBuy"]["max_hit"],1)
         self.assertFalse(p["AutoStockBuyItemValleyIVTaskDaily"]["enabled"])
         self.assertEqual(sum(bool(v) for v in p["AutoStockInStapleItemNameCultural"]["attach"].values()),1)
@@ -122,8 +130,16 @@ class ExtraTests(unittest.TestCase):
         with self.assertRaises(ValueError):e.evidence(self.png,root=self.root)
     def test_gift_limits_and_currency(self):
         p=self.plan()
-        for kw in [{"quantity":11},{"unit_price":6001},{"currency":"paid"},{"discount":"-20%"},{"quantity":True}]:
+        for kw in [{"quantity":11},{"unit_price":0},{"currency":"paid"},{"discount":"0%"},{"quantity":True},
+                   {"balance":59999},{"discount":"-20%","original_unit_price":30000,"unit_price":6000}]:
             with self.assertRaises(ValueError):e.validate_review(p,self.review(p,**kw),self.root)
+        for discount,price in [("-20%",24000),("-50%",15000),("-80%",6000),("-99%",300),("-100%",0)]:
+            r=self.review(p,discount=discount,unit_price=price,original_unit_price=30000,stock=2,quantity=2)
+            if discount == "-80%":
+                self.assertEqual(e.preflight_budget(p,r,self.root),price*2)
+            else:
+                with self.assertRaisesRegex(ValueError, "exact -80%"):
+                    e.preflight_budget(p,r,self.root)
     def test_cargo_quantity_and_transfer_required(self):
         p=self.plan("delivery","valleyiv","PowerPlateau")
         for kw in [{"quantity":6001},{"transfer_available":False},{"cargo_checked":False}]:
@@ -220,7 +236,7 @@ class ExtraTests(unittest.TestCase):
     def test_budget_limited_is_not_full_completion(self):
         p=self.plan("credit-claim",None,None);e.observe(p,self.review(p,outcome="nothing_claimable"),self.root)
         for unit in ("Oroberyl","ArsenalTicket"):
-            p=self.plan("credit-buy",None,unit);e.observe(p,self.review(p,outcome="unaffordable"),self.root)
+            p=self.plan("credit-buy",None,unit);e.observe(p,self.review(p,outcome="unaffordable",price=300,balance=100,currency="Credits"),self.root)
         p=self.plan("credit-review",None,None)
         e.observe(p,self.review(p,outcome="budget_limit",targets_reviewed_first=True),self.root)
         row=next(r for r in audit.audit(self.root,e.day())["stages"] if r["stage"].endswith("credit-review.global.all.0"))
