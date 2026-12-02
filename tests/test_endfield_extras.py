@@ -220,7 +220,7 @@ class ExtraTests(unittest.TestCase):
     def test_budget_limited_is_not_full_completion(self):
         p=self.plan("credit-claim",None,None);e.observe(p,self.review(p,outcome="nothing_claimable"),self.root)
         for unit in ("Oroberyl","ArsenalTicket"):
-            p=self.plan("credit-buy",None,unit);e.observe(p,self.review(p,outcome="unaffordable"),self.root)
+            p=self.plan("credit-buy",None,unit);e.observe(p,self.review(p,outcome="unaffordable",price=300,balance=100,currency="Credits"),self.root)
         p=self.plan("credit-review",None,None)
         e.observe(p,self.review(p,outcome="budget_limit",targets_reviewed_first=True),self.root)
         row=next(r for r in audit.audit(self.root,e.day())["stages"] if r["stage"].endswith("credit-review.global.all.0"))

@@ -13,6 +13,10 @@ def png(value,root):
     p=within(value["path"],root);b=p.read_bytes()
     if len(b)<24 or not b.startswith(b"\x89PNG\r\n\x1a\n") or struct.unpack("!II",b[16:24])!=(1280,720) or sha(p)!=value["sha256"]:
         raise ValueError("Missing/changed 1280x720 evidence")
+CREDIT_LIMITED = {"unaffordable", "budget_limit", "item_price_limit", "refresh_unaffordable",
+                  "refresh_budget_limit", "reviewed_policy_stop"}
+
+
 def validate_record(ledger,root,current_day):
     p=within(ledger,root);l=read(p);run=within(l["run_dir"],Path(root)/"runs");s=run/"summary.json";r=read(s)
     if l.get("status")!="verified" or l.get("summary_sha256")!=sha(s):raise ValueError("Unverified/changed ledger")
@@ -40,7 +44,7 @@ def validate_record(ledger,root,current_day):
     png(rev["evidence"],root);png(r["verification_evidence"],root)
     if r.get("observation_only"):
         permitted={"sold_out","no_exact_discount","already_transferred","cooldown","pending_acceptance",
-          "pending_delivery","nothing_claimable","nothing_collectible","unaffordable","daily_limit_used_up","budget_limit","insufficient_stock"}
+          "pending_delivery","nothing_claimable","nothing_collectible","daily_limit_used_up","not_on_shelf","insufficient_stock",*CREDIT_LIMITED}
         if r.get("submission_attempted") or r["outcome"] not in permitted or r["reserved_cost"]!=0:
             raise ValueError("Observation cannot assert resource use")
     else:
@@ -96,7 +100,7 @@ def audit(root,current_day):
         try:
             r=validate_record(p,root,current_day)
             row.update(status="recorded_verified",outcome=r["outcome"],receipt=str(Path(r["run_dir"])/"summary.json"))
-            if r["outcome"] in ("budget_limit","insufficient_stock"):
+            if r["outcome"] in ("budget_limit","insufficient_stock") or (group == "credit" and r["outcome"] in CREDIT_LIMITED):
                 row["status"]="recorded_limited"
                 row["reason"]="Known resource limit; do not claim full daily completion"
             if r["phase"]=="delivery":row["tail_payment"]="pending is not paid"

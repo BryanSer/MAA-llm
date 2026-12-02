@@ -17,6 +17,7 @@ HASHES = {
 }
 PHASE = "safe-maintenance"
 INVENTORY = "inventory"
+REWARDS_RECOVERY = "recover-activity-rewards"
 INVENTORY_POLICY_HASH = "c507ffd6dc475a55ad9822f484169d230b2d57dc06a07cb5cc194d60465fcd31"
 INVENTORY_DEFINITION_HASH = "097ba3c5569923d3f8bea3d9b24341246202da0079bd68a92cf684fe2d927ce9"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -78,13 +79,17 @@ def inventory_tasks(root, app):
     )})
     fight = {"entry": "ProtocolSpaceSchedule", "task_name":"ProtocolSpace",
              "selected_task_id":"dot-v330-inventory", "pipeline_override":json.dumps(segments)}
+    return [fight, activity_rewards_task()]
+
+
+def activity_rewards_task():
     reward = tasks()[1]
     reward["selected_task_id"] = "dot-v330-activity-rewards-only"
     opts = json.loads(reward["pipeline_override"])
     for name in ("DailyEmailRewardSub","DailyClaimDeliveryJobsRewardSub","DailyProtocolPassRewardSub","DailyEventRewardSub"):
         opts[name] = {"enabled":False}
     reward["pipeline_override"] = json.dumps(opts)
-    return [fight,reward]
+    return reward
 
 def day():
     return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=4)).date().isoformat()
@@ -111,6 +116,37 @@ def guard(root, today, phase=PHASE):
     elif attempts:
         raise RuntimeError("A current-day Endfield phase already exists; no automatic replay")
     return files / f"endfield-{today}-{phase}.attempt.json"
+
+def rewards_recovery(root, today, game_process=None):
+    """Only reconcile a settled fight with a failed award callback; never reenter a stage."""
+    runs = (root / "runs").resolve(strict=True)
+    source = root / "state" / f"endfield-{today}-inventory.attempt.json"
+    link = config(source)
+    path = Path(link["run_dir"]).resolve(strict=True) / "summary.json"
+    path.resolve(strict=True).relative_to(runs)
+    r = config(path)
+    state = r.get("state", {})
+    tasks_state = state.get("task_run_state", {})
+    fight, award = "dot-v330-inventory", "dot-v330-activity-rewards-only"
+    ids = r.get("response", {}).get("taskIds", [])
+    if (link.get("summary_sha256") != digest(path)
+            or (link.get("phase"), link.get("status")) != (INVENTORY, "failed")
+            or (r.get("game"), r.get("game_day"), r.get("phase"), r.get("status")) != ("endfield", today, INVENTORY, "failed")
+            or (r.get("maa_version"), r.get("framework_version")) != (VERSION, FRAMEWORK)
+            or r.get("submission_attempted") is not True or r.get("cleanup_error") or r.get("stop_error")
+            or state.get("is_running") is not False
+            or not isinstance(ids, list) or len(ids) != 2 or any(type(i) is not int or i <= 0 for i in ids) or ids[0] == ids[1]
+            or tasks_state.get("pending_task_ids") != ids
+            or tasks_state.get("mappings") != {str(ids[0]): fight, str(ids[1]): award}
+            or tasks_state.get("statuses") != {fight: "succeeded", award: "failed"}):
+        raise RuntimeError("Recovery requires the unchanged, settled inventory receipt with exact fight success and reward failure")
+    if game_process is not None and r.get("game_process") != game_process:
+        raise RuntimeError("This recovery must use the original game process")
+    target = root / "state" / f"endfield-{today}-{REWARDS_RECOVERY}.attempt.json"
+    if any(target.parent.glob(target.name + "*")):
+        raise RuntimeError("Rewards recovery already attempted; reconcile visually")
+    return target
+
 
 def window_check(hwnd, expected_pid):
     user = ctypes.windll.user32
@@ -153,6 +189,8 @@ def match_world(before, reference):
             def icon(img):
                 return img.convert("L").crop(roi).point(lambda y: 255 if y >= 214 else 0)
             a, b = icon(actual), icon(reviewed)
+            if roi == (273,27,298,50) and a.histogram()[255] == b.histogram()[255] == 0:
+                continue
             if b.histogram()[255] < 80 or ImageChops.difference(a,b).histogram()[255] > 18:
                 raise RuntimeError("World HUD no longer matches the reviewed open-world frame")
 
@@ -180,12 +218,18 @@ def run(args):
     from endfield_mxu_close import snapshot_process
     today = day()
     phase = args.phase
-    selected = inventory_tasks(args.runtime, args.app) if phase == INVENTORY else tasks()
+    selected = ([activity_rewards_task()] if phase == REWARDS_RECOVERY else
+                inventory_tasks(args.runtime, args.app) if phase == INVENTORY else tasks())
     with exclusive_lock(args.runtime / "state" / "pipeline.lock"):
-        ledger = guard(args.runtime, today, phase)
+        ledger = (rewards_recovery(args.runtime, today) if phase == REWARDS_RECOVERY else
+                  guard(args.runtime, today, phase))
         manifest = validate_app(args.app)
         window_check(args.hwnd, args.game_pid)
         game_process = snapshot_process(args.game_pid)
+        if phase == REWARDS_RECOVERY:
+            if (args.runtime / "STOP").exists():
+                raise RuntimeError("STOP requested")
+            rewards_recovery(args.runtime, today, game_process)
         settings = config(args.app / "config" / "mxu-MaaEnd.json")["settings"]
         if settings.get("webServerEnabled") is not True:
             raise RuntimeError("MaaEnd's loopback server is disabled")
@@ -197,7 +241,7 @@ def run(args):
             raise RuntimeError("No already-authorized elevated MaaEnd")
         def states():
             return api("/maa/state")["instances"]
-        if any(v.get("is_running") for v in states().values()):
+        if any(v.get("is_running") is not False for v in states().values()):
             raise RuntimeError("Another MaaEnd task is running")
         run_dir = args.runtime / "runs" / ("endfield-v330-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
         run_dir.mkdir(parents=True)
@@ -235,7 +279,7 @@ def run(args):
             window_check(args.hwnd, args.game_pid)
             if snapshot_process(args.game_pid) != game_process:
                 raise RuntimeError("Endfield process changed during preflight")
-            if any(v.get("is_running") for v in states().values()):
+            if any(v.get("is_running") is not False for v in states().values()):
                 raise RuntimeError("Another MaaEnd task became active")
             body = {"tasks": selected, "agent_configs": manifest["agent"], "cwd": str(args.app),
                     "tcp_compat_mode": False, "controller_info": {"name": "Win32-Front", "type": "Win32"},
@@ -293,7 +337,8 @@ def run(args):
                 status["cleanup_error"] = str(e)
             summary(out, status)
             if status["submission_attempted"]:
-                summary(ledger, {"phase": phase, "run_dir": str(run_dir), "status": status["status"]})
+                summary(ledger, {"phase": phase, "game_day": today, "run_dir": str(run_dir),
+                                 "status": status["status"], "summary_sha256": digest(out)})
         return status
 
 def main():
@@ -303,7 +348,7 @@ def main():
     for arg in ("hwnd","game-pid","maa-pid"):
         p.add_argument("--"+arg,type=int)
     p.add_argument("--home-evidence", type=Path, help="Fresh locally reviewed open-world screenshot")
-    p.add_argument("--phase", choices=[PHASE, INVENTORY, "close"], default=PHASE)
+    p.add_argument("--phase", choices=[PHASE, INVENTORY, REWARDS_RECOVERY, "close"], default=PHASE)
     p.add_argument("--completion-proof", type=Path, help="Hash-bound visually reviewed completion JSON for close")
     p.add_argument("--execute", action="store_true")
     args=p.parse_args()
@@ -321,8 +366,8 @@ def main():
             print(json.dumps({"status":"blocked","game_closed":False,"error":str(e)}))
             return 2
     if not args.execute:
-        selected = tasks() if args.phase == PHASE else (
-            inventory_tasks(args.runtime, args.app) if args.app and args.runtime else ["ProtocolSpace", "activity rewards only"])
+        selected = (tasks() if args.phase == PHASE else [activity_rewards_task()] if args.phase == REWARDS_RECOVERY else (
+            inventory_tasks(args.runtime, args.app) if args.app and args.runtime else ["ProtocolSpace", "activity rewards only"]))
         print(json.dumps({"mode":"plan_only","maaend":VERSION,"framework":FRAMEWORK,"phase":args.phase,"tasks":selected}))
         return 0
     if not all((args.app,args.runtime,args.hwnd,args.game_pid,args.maa_pid,args.home_evidence)):

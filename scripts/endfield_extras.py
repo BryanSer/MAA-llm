@@ -18,11 +18,11 @@ OUTCOMES = {
     "tail": ("claimed", "pending_acceptance", "pending_delivery", "nothing_claimable"),
     "recycle": ("collected", "nothing_collectible"),
     "credit-claim": ("claimed", "nothing_claimable"),
-    "credit-buy": ("purchased", "sold_out", "unaffordable", "budget_limit"),
+    "credit-buy": ("purchased", "sold_out", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"),
     "credit-refresh": ("refreshed",),
-    "credit-review": ("daily_limit_used_up", "budget_limit"),
+    "credit-review": ("daily_limit_used_up", "budget_limit", "refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"),
 }
-NO_ACTION = {"sold_out", "no_exact_discount", "already_transferred", "cooldown",
+NO_ACTION = {"sold_out", "not_on_shelf", "item_price_limit", "refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop", "no_exact_discount", "already_transferred", "cooldown",
              "pending_acceptance", "pending_delivery", "nothing_claimable",
              "nothing_collectible", "unaffordable", "daily_limit_used_up", "budget_limit", "insufficient_stock"}
 
@@ -193,6 +193,17 @@ def validate_review(plan, review, root=ROOT, fresh=True):
                 raise ValueError("Unknown transferred order; inspect first, never certify tail check or start new packing")
     if review.get("outcome") in NO_ACTION:
         if review["outcome"] not in OUTCOMES[phase]: raise ValueError("Wrong no-action outcome")
+        if review["outcome"] == "not_on_shelf" and review.get("all_shelf_items_reviewed") is not True:
+            raise ValueError("Review the entire current credit shelf")
+        if phase == "credit-buy" and review["outcome"] in {"unaffordable", "item_price_limit"}:
+            price = integer("price", 1, 2**53)
+            balance = integer("balance", 0, 2**53)
+            if review.get("currency") != "Credits":
+                raise ValueError("Credit currency required")
+            if review["outcome"] == "unaffordable" and balance >= price:
+                raise ValueError("Insufficient balance must be supported by visible price and balance")
+            if review["outcome"] == "item_price_limit" and price <= lim["credit_item_max_price"]:
+                raise ValueError("Item price does not exceed its cap")
         return 0
     if phase == "gifts":
         qty = integer("quantity", lim["gift_quantity_each"], lim["gift_quantity_each"])
@@ -264,7 +275,11 @@ def preflight_budget(plan, review, root=ROOT):
         spent = sum(r["reserved_cost"] for r in records if r["phase"] == "gifts")
         if spent+cost > policy()["limits"]["gift_daily_bills"]: raise ValueError("Gift daily budget exceeded")
     if plan["phase"].startswith("credit-"):
+        if any(r["phase"] == "credit-review" for r in records):
+            raise ValueError("Credit is already closed for this game day")
         spent = sum(r["reserved_cost"] for r in records if r["phase"].startswith("credit-"))
+        spent += sum(r["review"].get("opening_public_shelf_sold_out_cost", 0)
+                     for r in records if r["phase"] == "credit-claim" and "review" in r)
         cap=policy()["limits"]["credit_daily_spend"]
         if spent+cost > cap: raise ValueError("Daily credit budget exceeded")
         if plan["phase"]=="credit-buy" and review.get("outcome")=="budget_limit":
@@ -284,6 +299,25 @@ def preflight_budget(plan, review, root=ROOT):
             final_cycle = max((r["cycle"]+1 for r in records if r["phase"]=="credit-refresh"),default=0)
             if any(("credit-buy",final_cycle,u) not in phases for u in policy()["credit_items"]):
                 raise ValueError("Final shelf requires both target records, even when budget is limited")
+            outcome = review["outcome"]
+            limits = policy()["limits"]
+            if outcome in {"refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"}:
+                balance = review.get("balance")
+                costs = limits["refresh_costs"]
+                if (review.get("shelf_cycle") != final_cycle or not 0 <= final_cycle < len(costs)
+                        or review.get("currency") != "Credits" or type(balance) is not int or balance < 0
+                        or review.get("next_refresh_price") != costs[final_cycle]):
+                    raise ValueError("Review the exact current shelf, balance, and next refresh price")
+                if outcome == "refresh_unaffordable" and balance >= costs[final_cycle]:
+                    raise ValueError("Next refresh is affordable")
+                if outcome == "refresh_budget_limit" and spent + costs[final_cycle] <= cap:
+                    raise ValueError("Next refresh is within recorded daily budget")
+                if outcome == "reviewed_policy_stop":
+                    if final_cycle == 0 or review.get("leave_current_shelf") is not True:
+                        raise ValueError("A confirmed refresh and explicit decision to preserve the current shelf are required")
+                    allowed = {"sold_out", "purchased", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"}
+                    if any(r["outcome"] not in allowed for r in records if r["phase"] == "credit-buy" and r["cycle"] == final_cycle):
+                        raise ValueError("Unresolved target on final shelf")
     return cost
 
 def checked_manifest():
