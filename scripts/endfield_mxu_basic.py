@@ -573,6 +573,7 @@ def main():
     p.add_argument("--home-evidence", type=Path, help="Fresh locally reviewed open-world screenshot")
     p.add_argument("--phase", choices=[PHASE, INVENTORY, REWARDS_RECOVERY, *daily_policy()["native"], "close"], default=PHASE)
     p.add_argument("--navigate",choices=daily_policy()["navigation"],help="One reviewed non-spending navigation")
+    p.add_argument("--reference-dir", type=Path, help="Optional reviewed in-game exit templates for close")
     p.add_argument("--completion-proof", type=Path, help="Hash-bound visually reviewed completion JSON for close")
     p.add_argument("--verify-native", type=Path, help="Record this native phase's visual review JSON")
     p.add_argument("--execute", action="store_true")

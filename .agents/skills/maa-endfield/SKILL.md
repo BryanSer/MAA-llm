@@ -73,3 +73,5 @@ description: 监督和审计明日方舟终末地 MuMu 日常与显式旧 PC 路
 执行与收尾按 [PC 日常验收清单](../../../docs/ENDFIELD-PC-CHECKLIST.md)。全量关闭入口仍要求真实全量凭证；所有可执行项已做完但仍有未适配/受限项时，用官方菜单正常退出并验证客户端退出，分别记录退出成功与日常部分完成。战斗、结算、未知提交或用户接管期间不退出。保留空闲 MaaEnd 与启动器。
 
 新版 PC 启动先用 `scripts/endfield_mxu_launch.py plan --transport pc`；确认窗口和正常桌面后按启动器、MaaEnd、原生 LaunchGamePC 顺序执行。提交超时用 `recover` 只读复查，不重发。新版两区回收使用 `scripts/endfield_extras.py --transport pc --mxu --phase recycle --region valleyiv|wuling`，分区独立记录实际奖励和现场无剩余；详见新版兼容流程。
+
+PC 端先用 [终末地生命周期脚本](../../../docs/ENDFIELD-PC-LIFECYCLE.md) 的 `status`、`start`、`exit`，不要直接调用游戏 EXE 或强行结束进程。用户明确要求退出当前游戏可调用 `exit --execute`；全量日常收尾仍保留完整验收条件。默认只复用已启动并核对路径和哈希的 Games.exe 或已运行的游戏，不走旧 Launcher.exe，不自动重弹 UAC。关闭游戏本体后保留启动器与 MaaEnd。UAC 结果、游戏窗口与登录要分别核实；退出未核实就如实报告。

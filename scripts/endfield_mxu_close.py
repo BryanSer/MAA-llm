@@ -159,7 +159,15 @@ def finalize(args):
             json.dump({"game":"endfield","game_day":today,"status":"close_requested","game_closed":False}, out)
         result = {"game":"endfield","game_day":today,"status":"unconfirmed","game_closed":False}
         try:
-            request_close(args.hwnd, identity, check_window=m.window_check)
+            if getattr(args,"reference_dir",None):
+                from types import SimpleNamespace
+                from endfield_mxu_lifecycle import exit_game
+                ui_args=SimpleNamespace(app=args.app,runtime=root,reference_dir=args.reference_dir)
+                ui_result=exit_game(ui_args,Path(identity["path"]).resolve(strict=True),expected=identity)
+                if ui_result.get("game_closed") is not True:
+                    raise RuntimeError(ui_result.get("reason","In-game exit not confirmed"))
+            else:
+                request_close(args.hwnd, identity, check_window=m.window_check)
             result.update(status="closed", game_closed=True)
         finally:
             m.summary(receipt,result)

@@ -35,7 +35,7 @@ def owner_ports(netstat: str, pid: int, default: int, fallback_count: int = 10):
     return sorted(ports)
 
 
-def localhost_json(port, path, body=None, method=None, binary=False):
+def localhost_json(port, path, body=None, method=None, binary=False, *, timeout=12):
     if not 1 <= port <= 65535 or not path.startswith("/") or ".." in path or path.startswith("//"):
         raise ValueError("Expected a bounded loopback API route")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -44,7 +44,7 @@ def localhost_json(port, path, body=None, method=None, binary=False):
         f"http://127.0.0.1:{port}/api{path}", data,
         {"Content-Type": "application/json"}, method=method,
     )
-    with opener.open(req, timeout=12) as res:
+    with opener.open(req, timeout=timeout) as res:
         return res.read() if binary else json.load(res)
 
 
