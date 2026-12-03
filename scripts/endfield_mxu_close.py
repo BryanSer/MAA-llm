@@ -35,7 +35,7 @@ def get_process(k, pid):
     return handle
 
 
-def process_identity(k, handle, pid):
+def process_identity(k, handle, pid, expected_image="Endfield.exe"):
     buffer = ctypes.create_unicode_buffer(32768)
     size = w.DWORD(len(buffer))
     clocks = [w.FILETIME() for _ in range(4)]
@@ -43,17 +43,17 @@ def process_identity(k, handle, pid):
         not k.GetProcessTimes(handle, *(ctypes.byref(t) for t in clocks))):
         raise ctypes.WinError(ctypes.get_last_error())
     image = Path(buffer.value)
-    if image.name.casefold() != "endfield.exe":
-        raise RuntimeError("Game PID is not Endfield.exe")
+    if image.name.casefold() != expected_image.casefold():
+        raise RuntimeError("Game PID is not " + expected_image)
     return {"pid": pid, "created_filetime": (clocks[0].dwHighDateTime << 32) + clocks[0].dwLowDateTime,
             "path": str(image)}
 
 
-def snapshot_process(pid):
+def snapshot_process(pid, expected_image="Endfield.exe"):
     k = process_api()
     handle = get_process(k, pid)
     try:
-        return process_identity(k, handle, pid)
+        return process_identity(k, handle, pid, expected_image)
     finally:
         k.CloseHandle(handle)
 

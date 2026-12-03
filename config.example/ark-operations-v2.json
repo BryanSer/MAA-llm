@@ -1,7 +1,6 @@
 {
   "game": "arknights",
   "ready": false,
-  "maa_dir": "",
   "adb_path": "",
   "mumu_cli": "",
   "vm_index": 0,

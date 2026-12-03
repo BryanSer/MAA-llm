@@ -44,6 +44,20 @@ class ValleyTransferTests(unittest.TestCase):
         return v.record(self.root,self.node,action,frame,self.base,self.root/'Endfield.exe',
                         moment=self.time,inspect=kwargs.pop('inspect',lambda:copy.deepcopy(frame['window'])),**kwargs)
 
+    def test_cloud_wuling_observation_keeps_tail_pending(self):
+        frame=self.frame("posted_waiting")
+        node="WulingCity"
+        frame.update(version="v3.4.0-beta.5",framework="v6.0.0-beta.3",controller="CloudWeb",
+                     node=node,node_name=v.WULING[node],region="wuling")
+        result=v.record(self.root,node,"observe",frame,moment=self.time,transport="cloud")
+        self.assertEqual(result["status"],"already_transferred_observed")
+        self.assertFalse(result["tail_payment_received"])
+        self.assertFalse(result["script_executed_game_action"])
+
+    def test_cloud_transfer_rejects_a_pc_frame(self):
+        with self.assertRaises(v.e.Blocked):
+            v.record(self.root,self.node,"observe",self.frame("posted_waiting"),moment=self.time,transport="cloud")
+
     def test_plan_is_offline_and_execute_blocked(self):
         with patch.object(v,'ROOT',self.root),contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(v.main([]),0);self.assertEqual(v.main(['--execute']),2)

@@ -1,0 +1,140 @@
+"""Read-only audit of CloudWeb gameplay receipts for one CN game day."""
+import datetime as dt
+import json
+from pathlib import Path
+
+from endfield_extra_audit import CREDIT_LIMITED, png, sha, within
+from endfield_extras import NO_ACTION, OUTCOMES, cloud_extra
+from maa_source import PINS
+from project_paths import PROJECT
+from supervised_evidence import verify_record_evidence
+
+
+NATIVE_REVIEW = {"environment-monitoring", "visit-friends", "dijiang-cabins", "elastic-buy"}
+
+
+def validate_activity(proof):
+    if not isinstance(proof, dict) or type(proof.get("activity")) is not int:
+        raise ValueError("Review the visible activity and claimed tiers")
+    activity, tiers = proof["activity"], proof.get("claimed_tiers")
+    if not (0 <= activity <= 100 and isinstance(tiers, list)
+            and all(type(t) is int and t in (20, 40, 60, 80, 100) and t <= activity for t in tiers)
+            and len(tiers) == len(set(tiers))):
+        raise ValueError("Invalid daily activity or reward tiers")
+    return activity == 100 and sorted(tiers) == [20, 40, 60, 80, 100]
+
+
+def checked_step(root, day, step):
+    if step.startswith("transfer-"):
+        import endfield_valley_transfer as valley
+        node = step.removeprefix("transfer-")
+        moment = dt.datetime.fromisoformat(day + "T12:00:00+08:00")
+        record = valley.read_record(valley.path(root, node, moment), node, moment)
+        if record.get("transport") != "cloud" or record.get("version") != PINS["endfield"][1]:
+            raise ValueError("Transfer has no CloudWeb receipt")
+        verify_record_evidence(root, record)
+        if record["status"] in ("manual_transferred_pending", "already_transferred_observed"):
+            valley.posted(record["latest"])
+            return "verified"
+        return record["status"]
+
+    file = root / "state" / f"endfield-cloud-{day}-{step}.attempt.json"
+    report = json.loads(file.read_text("utf8"))
+    if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
+        raise ValueError("Receipt scope mismatch")
+    status = report["status"]
+    if status not in ("visually_verified", "observed"):
+        return status
+    scope = cloud_extra(step)
+    if status == "observed" and not scope:
+        raise ValueError("This gameplay phase requires a visual task receipt")
+    proof = report["verification_evidence"]
+    png(proof, root)
+    if status == "visually_verified":
+        if report.get("commit") != PINS["endfield"][2] or not report.get("observation"):
+            raise ValueError("Missing source identity or visual observation")
+        run = within(report["run"], root / "runs")
+        artifacts = {"before_sha256":"before.png", "after_sha256":"after.png", "request_sha256":"request.json"}
+        # The first incremental single-claim receipt predates saved request.json.
+        if step == "recover-activity-rewards" and "request_sha256" not in report:
+            del artifacts["request_sha256"]
+        for key, name in artifacts.items():
+            if sha(run / name) != report.get(key):
+                raise ValueError("Missing or changed " + name)
+        if "request_sha256" in artifacts:
+            submitted = json.loads((run / "request.json").read_text("utf8"))
+            if any(submitted.get(k) != report[k] for k in ("step", "game_day", "controller", "commit", "entry")):
+                raise ValueError("Saved request does not match this task receipt")
+    if step == "claim-daily-rewards":
+        facts = report.get("result_review", {})
+        if facts.get("evidence_sha256") != proof["sha256"] or not validate_activity(facts):
+            return "partial_activity"
+    if step in NATIVE_REVIEW:
+        from endfield_mxu_basic import check_native_review
+        check_native_review(root, step, report.get("result_review", {}), day, fresh=False)
+    if step == "elastic-sell":
+        from endfield_extras import cloud_sell_recovery_proofs, verify_cloud_sell
+        if cloud_sell_recovery_proofs(run, root) != report.get("recovery_evidence", []):
+            raise ValueError("Recorded recovery linkage changed")
+        verify_cloud_sell(report.get("result_review"), day, run, root)
+    if scope:
+        extra = report["extra"]
+        if tuple(extra.get(k) for k in ("phase", "region", "unit", "cycle")) != scope:
+            raise ValueError("Extra scope mismatch")
+        outcome = extra.get("outcome")
+        if outcome not in OUTCOMES[extra["phase"]] or ((outcome in NO_ACTION) != (status == "observed")):
+            raise ValueError("Invalid phase outcome")
+        verify_record_evidence(root, extra)
+        if outcome in CREDIT_LIMITED or (extra["phase"] == "gifts" and outcome == "purchased"
+                and extra["review"]["stock"] > extra["review"]["quantity"]):
+            return "recorded_limited"
+    return "verified"
+
+
+def missing_step_status(root, day, step):
+    from endfield_mxu_basic import check_native_review, native_paths, settled_noncombat_attempt
+    if (root / "state" / f"endfield-cloud-{day}-{step}.attempt.json").exists():
+        return "missing_evidence"
+    for old in native_paths(root,day,step):
+        if not old.is_file():
+            continue
+        if not settled_noncombat_attempt(root,day,old):
+            return "unresolved_legacy_attempt"
+        link = json.loads(old.read_text("utf-8-sig"))
+        if link["status"] == "verified":
+            report = json.loads((Path(link["run_dir"]) / "summary.json").read_text("utf-8-sig"))
+            check_native_review(root, step, report.get("visual_review", {}), day, fresh=False)
+            return "verified_on_previous_route"
+        return "previous_route_awaiting_review"
+    return "missing"
+
+
+def audit(root, day):
+    # Check the daily policy even if the local scheduler omitted a required step.
+    steps = json.loads((PROJECT / "config.example/daily-workflows.json").read_text("utf8"))["games"]["endfield"]["steps"]
+    state_dir = root / "state"
+    refreshes = [c for c in range(4) if (state_dir / f"endfield-cloud-{day}-credit-refresh-{c}.attempt.json").is_file()]
+    last_shelf = max(refreshes, default=-1) + 1
+    checks = {}
+    for row in steps:
+        step = row["id"]
+        recorded = (state_dir / f"endfield-cloud-{day}-{step}.attempt.json").exists()
+        if step in {"launch", "close", "daily-audit"} or (step == "recover-activity-rewards" and not recorded):
+            continue
+        scope = cloud_extra(step)
+        if scope and not recorded and (scope[0] == "credit-buy" and scope[3] > last_shelf
+                or scope[0] == "credit-refresh" and scope[3] >= last_shelf):
+            continue
+        try:
+            state = checked_step(root, day, step)
+        except FileNotFoundError:
+            try:
+                state = missing_step_status(root, day, step)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+                state = "invalid previous route: " + str(exc)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+            state = "invalid: " + str(exc)
+        checks[step] = state
+    complete = bool(checks) and all(value == "verified" for value in checks.values())
+    return {"game_day": day, "transport": "cloud", "verified_complete": complete,
+            "status": "verified_complete" if complete else "partial", "checks": checks}

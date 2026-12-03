@@ -8,6 +8,7 @@ import supervised_evidence as e
 from project_paths import runtime_root
 ROOT = runtime_root()
 NODES = {"OriginiumSciencePark": "源石研究园", "OriginLodespring": "矿脉源区", "PowerPlateau": "供能高地"}
+WULING = {"WulingCity": "武陵城", "TestArea": "试验园区"}
 ITEMS = {"精选养愈胶囊", "蓝铁装备原件"}
 VERSION = "v3.1.0"
 OPEN = ("manual_pack_reserved", "quote_recorded", "manual_transfer_reserved")
@@ -24,16 +25,24 @@ def day(moment=None):
 
 
 def path(root, node, moment=None):
-    e.need(node in NODES, "only the three Valley depots are in scope")
-    return e.contained(root, f"state/endfield-valley-{day(moment)}-{node}.attempt.json")
+    e.need(node in NODES or node in WULING, "unknown depot")
+    region = "valley" if node in NODES else "wuling"
+    return e.contained(root, f"state/endfield-{region}-{day(moment)}-{node}.attempt.json")
 
 
-def check_frame(root, frame, node, moment, fresh=False):
+def check_frame(root, frame, node, moment, fresh=False, transport="pc"):
     e.need(isinstance(frame, dict) and frame.get("schema") == 1 and frame.get("game") == "endfield", "wrong review schema")
-    e.need(frame.get("version") == VERSION and frame.get("framework") == "v5.16.1", "unreviewed version")
+    from maa_source import PINS
+    cloud = transport == "cloud"
+    version, framework = (PINS["endfield"][1], "v6.0.0-beta.3") if cloud else (VERSION, "v5.16.1")
+    e.need(frame.get("version") == version and frame.get("framework") == framework, "unreviewed version")
+    if cloud:
+        e.need(frame.get("controller") == "CloudWeb", "cloud frame required")
+    else:
+        e.need(node in NODES, "PC journal is limited to the Valley depots")
     e.need(frame.get("game_day") == day(moment) and frame.get("supervised") is True, "current game day and supervision required")
-    e.need(frame.get("region") == "valleyiv" and frame.get("node") == node
-           and frame.get("node_name") == NODES[node], "region/depot identity mismatch")
+    e.need(frame.get("region") == ("valleyiv" if node in NODES else "wuling") and frame.get("node") == node
+           and frame.get("node_name") == (NODES | WULING)[node], "region/depot identity mismatch")
     e.need(frame.get("dialog_unambiguous") is True and frame.get("node_order_bound") is True, "ambiguous node/order binding")
     e.need(isinstance(frame.get("order_reference"), str) and frame["order_reference"].strip(), "visible order reference required")
     e.need(frame.get("navigation_or_acceptance") is False and frame.get("tail_claim_action") is False, "navigation/acceptance/tail claim prohibited")
@@ -56,7 +65,9 @@ def check_frame(root, frame, node, moment, fresh=False):
 
 
 def cargo(frame):
-    e.need(frame.get("item_name") in ITEMS and frame.get("item_hover_verified") is True, "material identity not confirmed by hover")
+    item = frame.get("item_name")
+    selected = item in ITEMS if frame.get("region") == "valleyiv" else isinstance(item, str) and bool(item.strip())
+    e.need(selected and frame.get("item_hover_verified") is True, "material identity not confirmed by hover")
     e.need(frame.get("quantity_and_stock_same_item") is True, "quantity/stock not bound to the selected material")
     for key in ("quantity", "stock_quantity", "capacity", "item_volume"):
         e.need(e.integer(frame.get(key)), "missing numeric cargo/stock information")
@@ -108,8 +119,9 @@ def same_order(before, after, require_cargo=False):
 
 def legacy_guard(root, node, moment):
     state = Path(root)/"state"
-    names = [f"endfield-extras-{day(moment)}-delivery.valleyiv.{node}.0.attempt.json*",
-             f"endfield-regional-{day(moment)}-delivery-jobs-valleyiv.attempt.json*"]
+    region = "valleyiv" if node in NODES else "wuling"
+    names = [f"endfield-extras-{day(moment)}-delivery.{region}.{node}.0.attempt.json*",
+             f"endfield-regional-{day(moment)}-delivery-jobs-{region}.attempt.json*"]
     e.need(not any(list(state.glob(name)) for name in names), "legacy node/region attempt exists; do not replay")
     # Existing ad-hoc summaries can be named after midnight: inspect their recorded game day.
     for run in (Path(root)/"runs").glob("endfield-extra-*"):
@@ -163,7 +175,7 @@ def status(root=ROOT, node=None, moment=None):
     return {"game":"endfield","game_day":day(moment),"nodes":rows,"live_state_checked":False}
 
 
-def record(root,node,action,review=None,base=None,game_exe=None,reason=None,moment=None,inspect=e.current_window):
+def record(root,node,action,review=None,base=None,game_exe=None,reason=None,moment=None,inspect=e.current_window,transport="pc"):
     moment=moment or now();target=path(root,node,moment)
     with e.pipeline_lock(root):
         updating=action in ("record-quote","reserve-transfer","verify","mark-unknown")
@@ -171,22 +183,43 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
             e.need(target.exists(),"original reservation missing")
             r=read_record(target,node,moment)
             e.verify_record_evidence(root,r)
+            e.need(r.get("transport", "pc") == transport, "reservation belongs to another transport")
             e.need(r["status"] in OPEN,"terminal/unknown attempt cannot be replayed")
         else:
             e.need(not list(target.parent.glob(target.name+'*')),"node already attempted this game day")
             r={"schema":1,"game":"endfield","game_day":day(moment),"node":node,"version":VERSION,
                "script_executed_game_action":False,"automation_live_validated":False,"tail_payment_received":False,"events":[]}
+        if transport == "cloud":
+            from maa_source import PINS
+            r.update(transport="cloud", version=PINS["endfield"][1])
         if action=="mark-unknown":
             e.need(isinstance(reason,str) and reason.strip(),"reason required")
             r.update(status="submission_unknown",reason=reason)
         else:
-            frame=check_frame(root,review,node,moment,fresh=action in ("reserve","reserve-transfer"))
+            frame=check_frame(root,review,node,moment,fresh=action in ("reserve","reserve-transfer"),transport=transport)
             if action in ("reserve","reserve-transfer"):
                 ready(frame)
                 if action=="reserve-transfer":
                     e.need(r["status"]=="quote_recorded" and frame["order_state"]=="quoted_unpublished","quote reservation out of order")
                     same_order(r["latest"],frame,True)
-                live_preflight(root,node,frame,moment,base,game_exe,inspect)
+                if transport == "cloud":
+                    from endfield_cloud import shared_root, verify, controller, capture, cloud_attempts
+                    from endfield_mxu_basic import match_review
+                    from project_paths import require_execution
+                    import uuid
+                    e.need(shared_root().resolve() == Path(root).resolve(), "existing shared runtime required")
+                    require_execution("endfield")
+                    legacy_guard(root, node, moment)
+                    tail = "tail-" + frame["region"]
+                    e.need(any(row["step"] == tail and row["status"] in ("observed", "visually_verified")
+                               for row in cloud_attempts(root, day(moment))), "check this region's tail payments first")
+                    src = verify("endfield")
+                    from maa.toolkit import Toolkit
+                    Toolkit.init_option(str(root / "cache/endfield-cloud"))
+                    image = capture(controller(src), root / "evidence" / ("cloud-transfer-" + uuid.uuid4().hex + ".png"))
+                    match_review(image, e.contained(root, frame["evidence"]["path"]))
+                else:
+                    live_preflight(root,node,frame,moment,base,game_exe,inspect)
                 r["status"]="manual_pack_reserved" if frame["order_state"]=="ready_to_pack" else "manual_transfer_reserved"
                 r.setdefault("before",frame)
             elif action=="record-quote":
@@ -213,7 +246,7 @@ def record(root,node,action,review=None,base=None,game_exe=None,reason=None,mome
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--node',choices=tuple(NODES));m=parser.add_mutually_exclusive_group()
+    parser.add_argument("--transport",choices=("pc","cloud"),default="pc");parser.add_argument('--node',choices=tuple(NODES | WULING));m=parser.add_mutually_exclusive_group()
     actions=('status','reserve','record-quote','reserve-transfer','verify','observe','observe-blocked','mark-unknown','execute')
     for action in actions:m.add_argument('--'+action,action='store_true')
     parser.add_argument('--review',type=Path);parser.add_argument('--base',type=Path);parser.add_argument('--game-exe',type=Path);parser.add_argument('--reason')
@@ -231,7 +264,7 @@ def main(argv=None):
             review=None
             if action!='mark-unknown':
                 e.need(args.review is not None,'--review required');review=json.loads(args.review.read_text(encoding='utf-8-sig'))
-            out=record(ROOT,args.node,action,review,args.base,args.game_exe,args.reason)
+            out=record(ROOT,args.node,action,review,args.base,args.game_exe,args.reason,transport=args.transport)
         print(json.dumps(out,ensure_ascii=False,indent=2));return 0
     except (e.Blocked,OSError,ValueError,KeyError,TypeError) as error:
         print(json.dumps({'status':'blocked','reason':str(error),'script_executed_game_action':False},ensure_ascii=False));return 2

@@ -82,6 +82,41 @@ def interactive_window(hwnd):
     if u.GetForegroundWindow() != hwnd or not u.GetCursorPos(ctypes.byref(point)):
         raise RuntimeError("The original interactive game window is not in the foreground")
 
+def check_native_review(root, phase, proof, today, *, fresh=True):
+    from endfield_extra_audit import png
+    if (proof.get("phase"),proof.get("game_day"),proof.get("visually_reviewed")) != (phase,today,True):
+        raise ValueError("Wrong visual review scope or day")
+    shots = proof["screens"]
+    roles = (["outskirts","marker_stone"] if phase == "environment-monitoring" else
+             ["valleyiv","wuling"] if phase.startswith("elastic-") else ["primary"])
+    if not all(k in shots for k in roles): raise ValueError("Missing per-scope visual evidence")
+    if len({shots[k]["sha256"] for k in roles}) != len(roles):
+        raise ValueError("Distinct region screens required")
+    for shot in shots.values():
+        png(shot,root)
+        age = time.time()-Path(shot["path"]).stat().st_mtime
+        if fresh and not 0 <= age <= 300: raise ValueError("Fresh visual evidence required")
+    facts = proof["facts"]
+    if phase == "environment-monitoring":
+        for role in roles:
+            cards=facts.get(role)
+            if not isinstance(cards,list) or not cards or not all(
+                    isinstance(c,dict) and c.get("name") and c.get("outcome") in ("newly_recorded","already_recorded")
+                    for c in cards):
+                raise ValueError("Review every displayed monitoring card at both terminals")
+    elif phase == "visit-friends":
+        if facts.get("remaining") != [0,0]: raise ValueError("Friend visit allowances remain")
+    elif phase.startswith("elastic-"):
+        for role in roles:
+            item=facts.get(role,{})
+            if (item.get("outcome") not in ("traded","at_threshold","quota_used","no_eligible_goods") or
+                    any(type(item.get(k)) is not int or item[k]<0 for k in ("balance_before","balance_after","quantity")) or
+                    ((item["quantity"]>0) != (item["outcome"]=="traded"))):
+                raise ValueError("Review both regional balances, quantities and outcomes")
+    elif not all(facts.get(k) for k in ("morale","reception","manufacturing","growth")):
+        raise ValueError("Review each base facility, including any capacity-limited outcome")
+
+
 def verify_native(root, phase, proof):
     from runner import exclusive_lock
     from endfield_extra_audit import png
@@ -98,37 +133,8 @@ def verify_native(root, phase, proof):
                 r.get("automation_succeeded") is not True or r.get("cleanup_error") or
                 not validate_response(r["state"],r["response"],native_tasks(phase))):
             raise ValueError("Need a terminal, hash-bound receipt for this scope")
-        if (proof.get("phase"),proof.get("game_day"),proof.get("visually_reviewed")) != (phase,today,True):
-            raise ValueError("Wrong visual review scope or day")
-        shots = proof["screens"]
-        roles = (["outskirts","marker_stone"] if phase == "environment-monitoring" else
-                 ["valleyiv","wuling"] if phase.startswith("elastic-") else ["primary"])
-        if not all(k in shots for k in roles): raise ValueError("Missing per-scope visual evidence")
-        if len({shots[k]["sha256"] for k in roles}) != len(roles):
-            raise ValueError("Distinct region screens required")
-        for shot in shots.values():
-            png(shot,root)
-            age = time.time()-Path(shot["path"]).stat().st_mtime
-            if not 0 <= age <= 300: raise ValueError("Fresh visual evidence required")
-        facts = proof["facts"]
-        if phase == "environment-monitoring":
-            for role in roles:
-                cards=facts.get(role)
-                if not isinstance(cards,list) or not cards or not all(
-                        isinstance(c,dict) and c.get("name") and c.get("outcome") in ("newly_recorded","already_recorded")
-                        for c in cards):
-                    raise ValueError("Review every displayed monitoring card at both terminals")
-        elif phase == "visit-friends":
-            if facts.get("remaining") != [0,0]: raise ValueError("Friend visit allowances remain")
-        elif phase.startswith("elastic-"):
-            for role in roles:
-                item=facts.get(role,{})
-                if (item.get("outcome") not in ("traded","at_threshold","quota_used","no_eligible_goods") or
-                        any(type(item.get(k)) is not int or item[k]<0 for k in ("balance_before","balance_after","quantity")) or
-                        ((item["quantity"]>0) != (item["outcome"]=="traded"))):
-                    raise ValueError("Review both regional balances, quantities and outcomes")
-        elif not all(facts.get(k) for k in ("morale","reception","manufacturing","growth")):
-            raise ValueError("Review each base facility, including any capacity-limited outcome")
+        check_native_review(root, phase, proof, today)
+        shots, facts = proof["screens"], proof["facts"]
         r.update(status="verified",verified=True,visual_review=proof,verification_evidence=shots[roles[0]])
         summary(out,r)
         summary(ledger,dict(link,status="verified",summary_sha256=digest(out)))

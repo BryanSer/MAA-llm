@@ -1,0 +1,99 @@
+# 源码版 MAA 与云终末地
+
+三款助手各用一个固定提交。游戏任务、识别模板、资源与项目自己的代理取自源码。Windows 编译器、WebView2、MXU、MaaFramework SDK、OCR 模型和 Python 包属于构建或运行依赖。源码、构建目录与日常账本分别存放。
+
+| 游戏 | 源码版本 | 调用方式 |
+| --- | --- | --- |
+| 明日方舟 | MaaAssistantArknights v6.22.0 | 源码编译的 MaaCore、同提交 Python/asst 和 resource。原有 runner 与公招/基建入口直接使用这份安装 |
+| 少前 2 | MaaGF2Exilium v2.8.6 | 上游 install.py 装配源码 agent、任务和资源。源码安装中的 MaaGF2Exilium.exe 可选择中文模拟器资源，MuMu 的 daily-rewards 阶段通过源码运行时识别并点击日活领取按钮，复用现有预约与 guest 画面证据。旧版 PC 适配器仍要求 v2.8.4 |
+| 终末地 | MaaEnd v3.4.0-beta.5 | 源码 CloudShell 载入国服云网页。MaaFramework Python 直接连接 CloudWeb 控制器，依次加载国服、云游戏、云网页三层资源，有自定义节点的任务绑定源码 Go 和 C++ 代理 |
+
+## 取得和构建
+
+在本仓库运行以下命令。源码默认放在被 Git 忽略的 `tools/sources`。多个 worktree 可以用 `MAA_SOURCE_ROOT` 指向同一份已有源码，也可在本地 runtime.json 设置 `source_root`。Git 未加入 PATH 时，可以用 `MAA_GIT` 指定可执行文件。fetch 会核对实际 Git 根目录和提交，已有不同提交的源码树会报告差异。
+
+```powershell
+foreach ($game in 'arknights','gf2','endfield') {
+    python scripts/maa_source.py fetch --game $game
+}
+```
+
+Windows x64 构建使用 VS 2022 C++ Build Tools、Windows SDK、CMake 3.28+ 和 Ninja。终末地还需要 Go 1.25.6 或兼容版本。在开发者终端准备这些上游依赖。
+
+- 少前 2 按固定标签的构建布局放置 MaaFramework 的 `deps/bin` 与 `deps/share/MaaAgentBinary`、带匹配绑定的 `deps/python` 和通用前端 `MXU/mxu.exe`。上游安装器会重建源码树自己的 install 目录，账号配置应放在独立运行目录。
+- 终末地把官方 Windows x64 MaaFramework v6.0.0-beta.3 SDK 解压到 MaaEnd 的 `deps`，使 `deps/include`、`deps/bin` 和 `deps/share` 可见。build 将创建 `.venv-runtime` 并编译 Go、C++ 和 CloudShell。
+
+```powershell
+python scripts/maa_source.py build --game arknights
+python scripts/maa_source.py build --game gf2
+python scripts/maa_source.py build --game endfield
+foreach ($game in 'arknights','gf2','endfield') {
+    python scripts/maa_source.py check --game $game
+}
+```
+
+`check` 检查固定提交和必需产物。`list` 读取实际源码，方舟列出 Asst 方法，少前 2 和终末地列出项目接口中的任务、入口、选项与当前控制器支持情况。
+
+## 少前 2 直接调用源码领奖
+
+`python scripts/gf2_source.py plan` 从固定提交读取中文模拟器资源和 `claimDailyActiveCommissionReward` 的定义。真实运行时由源码安装的 Python 加载同目录 MaaFramework，连接配置的专用 MuMu。先在每日订单页核对日活奖励并完成原有 daily-rewards 预约，使用新的 guest probe 调用下列命令。
+
+```powershell
+python scripts/workflow.py step --game gf2 --step daily-rewards --mode execute --probe-proof <已审核的guest凭证>
+```
+
+这一调用按当前画面识别「每日订单」和「领取全部」，提交一次后检查原 guest 身份并保存结果截图。随后按原来的 daily-rewards 验收检查日活和四档奖励。已有显式 `--xy` 的单步调用仍通过受监督 ADB 点击。上述源码领奖的配置和防重分支已有离线回归，实际账号结果需单独核验。
+
+## 云端运行
+
+在本次 worktree 的配置目录初始化或复核本机配置。运行命令前将 `MAA_RUNTIME_ROOT` 指向已有账本，将 `MAA_CONFIG_DIR` 指向本次使用的配置目录。按本次授权设置 runtime.json 的终末地执行开关和允许游戏日。旧 daily-workflows.json 如果仍指定 PC，按本分支示例更新终末地段并保留已审核的少前 2 设置。调度器使用哪个工作树，应与人工运行保持一致。
+
+```powershell
+python scripts/maa_source.py list --game endfield
+python scripts/endfield_cloud.py plan
+python scripts/workflow.py plan --game endfield
+python scripts/daily.py status --game endfield
+```
+
+`endfield_cloud.py plan` 按实际源码标明上游允许的控制器与本仓库已接线的阶段。`workflow.py step` 默认只列出命令。获单阶段授权后可调用源码运行环境。
+
+```powershell
+$source = python scripts/maa_source.py check --game endfield | ConvertFrom-Json
+$python = Join-Path $source.checkout '.venv-runtime/Scripts/python.exe'
+python scripts/workflow.py step --game endfield --step launch --mode execute
+& $python scripts/endfield_cloud.py capture --execute
+```
+
+已登录远程桌面使用 CloudWeb 时，可在本地 runtime.json 中设 `"cloud_desktop": "verified-rdp"`。脚本用 Windows WTS 查询实际活动桌面及协议，要求调用者处于唯一活动且解锁的 RDP 桌面，核对桌面 shell 的进程、会话和用户，再检查各会话游戏进程。通过后 CloudShell 直接启动在调用者所在桌面。此项只适用于云终末地，默认仍以物理活动控制台进行交接。
+
+配置一次即可用单条命令进入游戏。已审核的本机 profile 可设置 `execution.endfield.cloud_launch.enabled` 并将其 `runtime_root` 指向既有共享账本。这项许可只覆盖启动。进入游戏的命令会核对账号页面显示的有效畅玩卡或正数免费时长，处理官网启动、排队和标题页，返回实际游戏画面路径。
+
+```powershell
+python scripts/prepare_game.py --game endfield --execute
+```
+
+已显式设置共享运行目录和 profile 的调用者也可使用 `python scripts/workflow.py step --game endfield --step launch --mode execute --enter-game`。仅准备外壳时省略 `--enter-game`。遇到云服务正在保存上次会话，脚本识别该提示后等待并有限重试。
+
+首次进入官方页面时核对账号与可用时长，进入游戏后核对任务页。以单次领奖为例，先在行动手册「日常」确认当前黄色任务行确实可领，再把该次 capture 返回的文件传给入口。
+
+```powershell
+python scripts/workflow.py step --game endfield --step recover-activity-rewards --mode execute --home-evidence <已核对的云任务页PNG>
+& $python scripts/endfield_cloud.py capture --execute
+python scripts/workflow.py step --game endfield --step recover-activity-rewards --mode verify --home-evidence <结果PNG> --observation "<实际条目与活跃度变化>"
+```
+
+`recover-activity-rewards` 识别并领取一条已完成任务。`claim-daily-rewards` 使用日常列表的原生领取流程。`inventory` 将现有目标库存、自然理智、单倍领取配置翻译为该提交的选项。好友、帝江号快收与舱室、两处环境监测及两区弹性物资买入分别调用各自的源码入口。
+
+礼物、信用、尾款和两地回收沿用 endfield_extras 的分商品、地区、货架轮次等边界。执行时附 `--review <事前审核JSON>`，验收时附 `--review <结果审核JSON>`。结果携带 outcome、凭证哈希和对应资源差值。缺货、没有可领项等现场结果用 `--mode observe --review <观察JSON>`。五个仓库在 CloudWeb 中共用逐订单监督账本。`transfer-<节点>` 通过 `--mode reserve`、`record-quote`、`reserve-transfer`、`verify` 记录人工装箱和白色快速转交，预约核对同区尾款与当前云画面。审核 JSON 使用 controller=CloudWeb、当前源码版本及框架版本，字段见[转交账本](ENDFIELD-VALLEY-TRANSFER.md)。固定标签的 AutoSell 清单没有启用 CloudWeb。本分支的 `elastic-sell` 通过本地适配调用原生双区扫描、分类比价、滑条和成交节点。每件保留策略中的目标数量与三档价格，提交前读取总价并复核调度券余量。实机已验证两区扫描、停卖判断、七种库存比价、前往达标好友，以及监督核量后由源码节点提交并结算。全自动卖出时，上限数字若在切页中读为零，必须重新识别正值才能继续；这项最终修改经离线回归，尚待下一轮符合条件时实机检验。物资调度和仓储转交分别核验。
+
+卖出验收用 `--mode verify --review <结果JSON>`。结果需含 `game_day`、`phase=elastic-sell`、`controller=CloudWeb`，以及按 `valleyiv`、`wuling` 区分的 `screens`（path、sha256）和 `facts`（outcome、balance_before、balance_after、quantity）。成交地区还需提供 sales 清单。每项记录 item、price_band（moderate/large/massive）、quantity 和 unit_price，实际数量与调度券余额增量必须分别对上合计。未成交时核对两区原因与余额。环境监测、好友、舱室和弹性买入沿用对应阶段的 screens/facts 结构。
+
+最终日常奖励验收的 `--review` 包含 `activity`、`claimed_tiers` 与结果图的 `evidence_sha256`。运行 `python scripts/workflow.py step --game endfield --step daily-audit --mode verify`，退出码 0 表示规定阶段均有可复核回执，且日活 100、五档均已领取。缺项、资源受限和未决回执返回 2，通过 checks 可定位。同日旧 PC 回执经任务 ID、哈希和画面核验后显示为 `verified_on_previous_route`，原阶段继续防重。与当前阶段无重叠的终态回执允许交接。窗口退出与游戏日完成分别报告。
+
+若完整任务误把动画帧识别为空，先检查原 run 的 sell-nodes.jsonl、截图和源请求。`endfield_cloud.py run --step elastic-sell --recover-valley-scan --execute --home-evidence <PNG>` 只识别已证实成交前中止的谷地场景并保留独立续跑回执。若所有物资已比价、仅一项达标但滑条读取上限失败，在对应出售页人工核准数量及总价后可使用 `--finish-reviewed-sell --review <表单JSON>` 替代 `--recover-valley-scan`。表单需提供 region、item、price_band、unit_price、stock、balance、cap、quantity；源码复核分档、实时界面与原账本后只提交一次。终态不明或已有成交时按原记录恢复。
+
+每次提交前创建共享游戏日的独占 attempt，会话、资源或任务失败均保留原结果。回调结束后仍要核对实际画面。部分完成时可在当前空闲画面审核后调用 `close --mode execute` 对应的 workflow 步骤，附 `--home-evidence` 与 `--partial-close-reason`。收尾只记录云窗口退出。
+
+## 本次实测范围
+
+Windows 上已从源码构建 MaaCore、MaaEnd CloudShell 以及 Go/C++ 代理，并用少前 2 的上游安装器装配源码任务。已使用 CloudShell、CloudWeb 真实控制器和同提交的领奖节点完成一次云端日常领取，并独立检查游戏内活跃度变化。在已解锁的同用户 RDP 上，单条 prepare_game 命令从无 CloudShell 进程启动至帝江号大世界，正常返回场景截图；生产和线索快收分别核对了奖励页。好友余量及两个环境监测终端另经云端导航观察，同日原业务回执保留其实际执行路线。另在真实云会话中对两区运行 AutoSell，一个地区触线停卖，另一区的合格商品经监督调量并调用源码节点实际出售；核对了成功弹窗、库存减少数量和精确余额增量。源码调用覆盖与整套日常实机验收分别报告。个人回执、截图及账号配置仅保存在本地运行目录。

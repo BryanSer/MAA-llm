@@ -12,14 +12,12 @@ import time
 
 from project_paths import PROJECT, config_path, runtime_root
 
-END_NATIVE = frozenset("safe-maintenance visit-friends dijiang-cabins inventory recover-activity-rewards environment-monitoring elastic-sell elastic-buy close".split())
-END_EXTRA = frozenset("tail gifts delivery recycle credit-claim credit-buy credit-refresh credit-review".split())
 GF_HOST = frozenset(("start-guest", "enter-title", "enter-commission", "close-guest", "resume-guest"))
 VALLEY = frozenset(("OriginiumSciencePark", "OriginLodespring", "PowerPlateau"))
 KEY = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
-def load_workflows(path):
+def load_workflows(path, game_filter=None):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     retry = data["retry"]
     if (data["schema"] != 1 or set(data["games"]) != {"endfield","gf2"}
@@ -27,11 +25,13 @@ def load_workflows(path):
             or type(retry["delay_seconds"]) is not int or not 0 <= retry["delay_seconds"] <= 30
             or retry["write_retry"] != "only_explicit_pre_submission"):
         raise ValueError("Unsupported workflow schema or retry policy")
-    for game, transport in (("endfield","pc"),("gf2","mumu")):
+    for game, transport in (("endfield","cloud"),("gf2","mumu")):
+        if game_filter is not None and game_filter != game:
+            continue
         block = data["games"][game]
         steps = block["steps"]
         if block["transport"] != transport or not steps:
-            raise ValueError("Unexpected route or empty workflow")
+            raise ValueError(f"{game} needs transport={transport} and at least one step. Review the current example workflow.")
         ids = set()
         for step in steps:
             if (not set(step) <= {"id","adapter","phase","region","unit","cycle"}
@@ -52,62 +52,43 @@ def step_command(game, step, args, mode):
         return str(value)
 
     if game == "endfield":
-        if adapter == "endfield-launch" and sid == "launch":
-            cmd = ["endfield_mxu_launch.py","plan","--transport","pc"]
-            if mode == "preview":
-                return cmd
-            if not execute or not getattr(args,"launcher_reviewed",False):
-                raise ValueError("Launch requires the reviewed official launcher")
-            return ["endfield_mxu_launch.py","game","--transport","pc","--execute","--launcher-reviewed",
-                    "--runtime",str(runtime_root()),"--app",get("app"),"--launcher",get("launcher")]
-        if adapter == "endfield-audit" and sid == "daily-audit":
-            if mode not in {"preview","verify"}: raise ValueError("Endfield audit is read-only")
-            return ["endfield_pc_review.py","--runtime-root",str(runtime_root())]
-
-        if adapter == "mxu" and sid in END_NATIVE:
-            cmd = ["endfield_mxu_basic.py","--phase",sid]
-            if mode == "verify":
-                return cmd + ["--runtime", str(runtime_root()), "--verify-native",get("review")]
-            if mode == "observe":
-                raise ValueError("Use the underlying visual review for this phase")
-            if execute:
-                cmd += ["--completion-proof",get("review")] if sid == "close" else ["--home-evidence", get("home_evidence")]
-        elif adapter == "extra" and step.get("phase") in END_EXTRA:
-            phase = step["phase"]
-            cmd = ["endfield_extras.py","--mxu","--transport","pc","--phase",phase]
-            region, unit, cycle = (step.get(k) for k in ("region","unit","cycle"))
-            if (region is not None and region not in {"valleyiv","wuling"}
-                    or unit is not None and not KEY.fullmatch(unit)
-                    or cycle is not None and (type(cycle) is not int or not 0 <= cycle <= 4)):
-                raise ValueError("Invalid Endfield phase parameters")
-            for key, value in (("region",region),("unit",unit),("cycle",cycle)):
-                if value is not None:
-                    cmd.extend(["--"+key,str(value)])
-            if mode == "verify":
-                result_cmd = ["endfield_extras.py","--mxu","--transport","pc","--runtime",str(runtime_root()),
-                              "--verify",get("receipt"),"--outcome",get("outcome"),"--evidence",get("home_evidence")]
-                if phase == "recycle" or getattr(args,"review",None):
-                    result_cmd += ["--review",get("review")]
-                return result_cmd
-            if execute or mode == "observe":
-                cmd.extend(["--review",get("review")])
-            if mode == "observe":
-                cmd.extend(["--observe","--runtime",str(runtime_root()),"--app",get("app")])
-        elif adapter == "valley" and step.get("unit") in VALLEY:
-            cmd = ["endfield_valley_transfer.py","--node",step["unit"]]
+        from endfield_cloud import cloud_extra, runnable, task_name
+        from endfield_cloud_audit import NATIVE_REVIEW
+        if adapter != "cloud" or (not task_name(sid) and sid not in {"launch", "daily-audit"}):
+            raise ValueError("Unknown Endfield cloud adapter or phase")
+        if sid.startswith("transfer-"):
+            from endfield_valley_transfer import NODES, WULING
+            node = sid.removeprefix("transfer-")
+            if node not in (NODES | WULING):
+                raise ValueError("Unknown Endfield transfer depot")
+            cmd = ["endfield_valley_transfer.py","--transport","cloud","--node",node]
             if mode == "preview":
                 return cmd + ["--status"]
             if mode not in {"reserve","record-quote","reserve-transfer","verify","observe","observe-blocked"}:
-                raise ValueError("Valley transfer is supervised; use the order-specific evidence operation")
-            return cmd + ["--"+mode,"--review",get("review"),"--base",get("app"),
-                          "--game-exe",get("game_exe")]
-        else:
-            raise ValueError("Unknown Endfield adapter or phase")
-        if execute:
-            cmd += ["--execute","--runtime",str(runtime_root()),"--app", get("app")]
-            for key in ("hwnd","game_pid","maa_pid"):
-                cmd += ["--"+key.replace("_","-"),get(key)]
-        return cmd
+                raise ValueError("Cloud depot transfer is supervised; use the order-specific journal")
+            return cmd + ["--"+mode,"--review",get("review")]
+        if sid == "daily-audit" and mode in {"preview","verify"}:
+            return ["endfield_cloud.py","audit" if mode == "verify" else "status"]
+        if sid == "launch" and mode in {"preview","execute"}:
+            return ["endfield_cloud.py","launch"] + (["--execute"] if execute else []) + (["--enter-game"] if getattr(args,"enter_game",False) else [])
+        if sid == "close" and mode in {"preview","execute"}:
+            cmd = ["endfield_cloud.py","close"]
+            if execute:
+                cmd += ["--execute","--home-evidence",get("home_evidence")]
+                if getattr(args, "partial_close_reason", None):
+                    cmd += ["--partial-close-reason", args.partial_close_reason]
+            return cmd
+        if mode == "preview":
+            return ["endfield_cloud.py","describe","--step",sid]
+        if mode == "observe" and cloud_extra(sid):
+            return ["endfield_cloud.py","observe","--step",sid,"--review",get("review")]
+        extra = ["--review", get("review")] if (mode in {"verify","execute"} and cloud_extra(sid)) or (mode == "verify" and sid in NATIVE_REVIEW | {"elastic-sell","claim-daily-rewards"}) else []
+        if mode == "verify" and runnable(sid):
+            return ["endfield_cloud.py","verify","--step",sid,"--home-evidence",get("home_evidence"),
+                    "--observation",get("observation")] + extra
+        if mode == "execute" and runnable(sid):
+            return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
+        raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
     if adapter == "gf2-host" and sid in GF_HOST:
         if mode not in {"preview","execute"}:
             raise ValueError("Invalid GF2 host mode")
@@ -124,8 +105,13 @@ def step_command(game, step, args, mode):
         if mode not in {"preview","verify"}: raise ValueError("GF2 audit is read-only")
         return ["mumu_daily.py","verify-complete","--game","gf2"]
     if adapter == "gf2-ledger":
+        if sid == "daily-rewards" and mode == "preview":
+            return ["gf2_source.py","plan"]
         if mode == "execute":
             xy = getattr(args,"xy",None)
+            if sid == "daily-rewards" and xy is None:
+                return ["mumu_guest.py","source-daily-reward","--game","gf2","--item",sid,
+                        "--probe-proof",get("probe_proof"),"--reviewed-frame"]
             if not xy or len(xy) != 2 or min(xy) < 0:
                 raise ValueError("Use a reserved daily item and current reviewed guest operation coordinates (--xy)")
             return ["mumu_guest.py","tap","--game","gf2","--item",sid,"--probe-proof",get("probe_proof"),
@@ -148,8 +134,17 @@ def invoke(command, retry, read_only, call=subprocess.run, sleep=time.sleep):
             if not read_only or attempt == limit:
                 raise
         else:
+            payload = proc.stdout
+            diagnostics = ""
+            if "--workflow-output" in command:
+                prefix = "MAA_WORKFLOW_RESULT="
+                lines = payload.splitlines()
+                reports = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+                if len(reports) == 1:
+                    payload = reports[0]
+                    diagnostics = "\n".join(line for line in lines if not line.startswith(prefix)).strip()
             try:
-                value = json.loads(proc.stdout)
+                value = json.loads(payload)
             except ValueError:
                 value = {"output":proc.stdout.strip()}
             if not isinstance(value,dict):
@@ -159,7 +154,8 @@ def invoke(command, retry, read_only, call=subprocess.run, sleep=time.sleep):
                          and value.get("game_action_performed") is False
                          and value.get("submission_attempted") is False)):
                 return proc.returncode, {"attempts":attempt + 1,"result":value,
-                                         **({"stderr":proc.stderr.strip()} if proc.stderr.strip() else {})}
+                                         **({"stderr":proc.stderr.strip()} if proc.stderr.strip() else {}),
+                                         **({"diagnostics":diagnostics} if diagnostics else {})}
         sleep(retry["delay_seconds"])
     raise AssertionError("unreachable")
 
@@ -188,14 +184,67 @@ def windows_sessions():
     return active(), current.value, shell_pid.value
 
 
-def windows_game_processes(session, shell_pid):
+def active_wts_desktops():
+    """Identify active interactive sessions and their actual WTS client protocol."""
+    import ctypes as c
+    from ctypes import wintypes as w
+    class Session(c.Structure):
+        _fields_ = [("id", w.DWORD), ("station", w.LPWSTR), ("state", c.c_int)]
+    api = c.WinDLL("wtsapi32", use_last_error=True)
+    rows = c.POINTER(Session)()
+    count = w.DWORD()
+    api.WTSEnumerateSessionsW.argtypes = [w.HANDLE,w.DWORD,w.DWORD,c.POINTER(c.POINTER(Session)),c.POINTER(w.DWORD)]
+    api.WTSQuerySessionInformationW.argtypes = [w.HANDLE,w.DWORD,c.c_int,c.POINTER(c.c_void_p),c.POINTER(w.DWORD)]
+    api.WTSFreeMemory.argtypes = [c.c_void_p]
+    if not api.WTSEnumerateSessionsW(None, 0, 1, c.byref(rows), c.byref(count)):
+        raise c.WinError(c.get_last_error())
+    try:
+        active = [rows[i].id for i in range(count.value) if rows[i].state == 0 and rows[i].id != 0]
+    finally:
+        api.WTSFreeMemory(rows)
+    desktops = []
+    for sid in active:
+        data, size = c.c_void_p(), w.DWORD()
+        if not api.WTSQuerySessionInformationW(None, sid, 16, c.byref(data), c.byref(size)):
+            raise c.WinError(c.get_last_error())
+        try:
+            if not data.value or size.value != c.sizeof(w.USHORT):
+                raise ValueError("Incomplete WTS client protocol")
+            desktops.append((sid, w.USHORT.from_address(data.value).value))
+        finally:
+            api.WTSFreeMemory(data)
+    return desktops
+
+
+def cloud_windows_sessions():
+    from project_paths import settings
+    from gf2_locked import host_session, process_session
+    console, caller, shell_pid = windows_sessions()
+    if caller == console or settings().get("cloud_desktop") != "verified-rdp":
+        return console, caller, shell_pid
+    active = active_wts_desktops()
+    current = host_session()
+    if (active != [(caller, 2)] or current != {"id":caller,"connection_state":0,"state":"unlocked"}
+            or not shell_pid or process_session(shell_pid) != caller):
+        raise ValueError("CloudWeb requires the caller's sole active, unlocked RDP desktop and its shell")
+    return active[0][0], caller, shell_pid
+
+
+def windows_game_processes(session, shell_pid, *, cloud=False):
     ps = Path(os.environ["SystemRoot"])/"System32"/"WindowsPowerShell"/"v1.0"/"powershell.exe"
+    owner_check = (
+        "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$shellPid); "
+        "$owner=Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid; "
+        "if($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+        "{throw 'Cloud desktop shell belongs to a different user or its owner is unknown'}; "
+    ) if cloud else ""
+    inventory = "$inventory=@(Get-Process); " if cloud else "$inventory=@(Get-Process | Where-Object SessionId -eq $target); "
     query = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); "
              f"$target={session:d}; $shellPid={shell_pid:d}; "
-             "$inventory=@(Get-Process | Where-Object SessionId -eq $target); "
-             "$shellVisible=@($inventory | Where-Object Id -eq $shellPid).Count -eq 1; "
+             + inventory + owner_check +
+             "$shellVisible=@($inventory | Where-Object { $_.Id -eq $shellPid -and $_.SessionId -eq $target }).Count -eq 1; "
              "$hits=@($inventory | Where-Object { $_.Name -in "
-             "'Endfield','MuMuNxDevice','azp-cloud','go-service','cpp-algo','MaaEnd','MAA','Games' "
+             "'Endfield','maaend-cloud','MuMuNxDevice','azp-cloud','go-service','cpp-algo','MaaEnd','MAA','Games' "
              "-or ($_.Name -eq 'chrome' -and $_.MainWindowTitle -like '*\u84dd\u8272\u661f\u539f*')} "
              "| Select-Object Name,MainWindowTitle,Id,SessionId); "
              "ConvertTo-Json -InputObject @{SessionId=$target; ShellVisible=$shellVisible; Processes=$hits} -Compress")
@@ -215,10 +264,15 @@ def maaend_idle(pid):
     return not any(item["is_running"] for item in instances.values())
 
 
-def observe_handoff(game, sessions=windows_sessions, enumerate_processes=windows_game_processes,
+def observe_handoff(game, sessions=None, enumerate_processes=None,
                     probe_maaend=maaend_idle):
     """A wrong-session, changed-session, or failed observation cannot clear a launch."""
-    result = {"status":"unverified","scope":"active-windows-console","enumeration_succeeded":False,
+    if sessions is None:
+        sessions = cloud_windows_sessions if game == "endfield" else windows_sessions
+    if enumerate_processes is None:
+        from functools import partial
+        enumerate_processes = partial(windows_game_processes, cloud=(game == "endfield"))
+    result = {"status":"unverified","scope":"verified-cloud-desktop" if game == "endfield" else "active-windows-console","enumeration_succeeded":False,
               "desktop_shell_visible":False}
     try:
         target, caller, shell_pid = sessions()
@@ -241,7 +295,7 @@ def observe_handoff(game, sessions=windows_sessions, enumerate_processes=windows
             raise ValueError("The active Windows session changed during process inventory")
     except (OSError, AttributeError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         return {**result,"reason":str(exc)}
-    allowed = {"endfield":{"endfield","maaend","go-service","cpp-algo","games"},"gf2":{"mumunxdevice"}}[game]
+    allowed = {"endfield":{"maaend-cloud","games"},"gf2":{"mumunxdevice"}}[game]
     evidence = []
     names = {r["Name"].lower() for r in rows}
     endfield_busy = bool(names & {"endfield","go-service","cpp-algo"})
@@ -250,7 +304,7 @@ def observe_handoff(game, sessions=windows_sessions, enumerate_processes=windows
         conflict = (name not in allowed
                     or (game == "gf2" and name == "mumunxdevice" and r["MainWindowTitle"] != "GF2-CN"))
         note = None
-        if game == "gf2" and not endfield_busy:
+        if not endfield_busy:
             if name == "games":
                 conflict, note = False, "launcher_only"
             if name == "maaend":
@@ -274,10 +328,11 @@ def build_parser():
     p.add_argument("--step")
     p.add_argument("--config",type=Path)
     p.add_argument("--mode",choices=("preview","execute","reserve","verify","observe","record-quote","reserve-transfer","observe-blocked"),default="preview")
-    for key in ("app","launcher","game-exe","home-evidence","review","receipt","outcome","probe-proof","partial-close-reason"):
+    for key in ("observation","app","launcher","game-exe","home-evidence","review","receipt","outcome","probe-proof","partial-close-reason"):
         p.add_argument("--"+key)
     for key in ("hwnd","game-pid","maa-pid"):
         p.add_argument("--"+key,type=int)
+    p.add_argument("--enter-game", action="store_true", help="Endfield launch: enter the official cloud world when entitled")
     p.add_argument("--launcher-reviewed",action="store_true")
     p.add_argument("--xy",nargs=2,type=int)
     return p
@@ -292,14 +347,14 @@ def main(argv=None):
             result.update(game=a.game,game_action_performed=False)
             code = 0 if result["status"] == "clear" else 2
         elif a.action == "plan":
-            data = load_workflows(a.config or config_path("daily-workflows.json"))
+            data = load_workflows(a.config or config_path("daily-workflows.json"), a.game)
             game = data["games"][a.game]
             if a.step or a.mode != "preview": raise ValueError("Plan is read-only")
             result = {"game":a.game,"transport":game["transport"],"retry":data["retry"],
                       "steps":[{**s,"command":step_command(a.game,s,a,"preview")} for s in game["steps"]]}
             code = 0
         else:
-            data = load_workflows(a.config or config_path("daily-workflows.json"))
+            data = load_workflows(a.config or config_path("daily-workflows.json"), a.game)
             game = data["games"][a.game]
             matches = [s for s in game["steps"] if s["id"] == a.step]
             if not matches: raise ValueError("Unknown step; list it using plan")
@@ -308,7 +363,7 @@ def main(argv=None):
             if a.mode == "preview":
                 code,result = 0,{"mode":"preview","command":cmd,"game_action_performed":False}
             else:
-                read_only = step["adapter"] in {"gf2-audit","endfield-audit"}
+                read_only = step["adapter"] in {"gf2-audit","endfield-audit"} or (a.game == "endfield" and a.step == "daily-audit")
                 if (runtime_root()/"STOP").exists() and not read_only:
                     raise ValueError("STOP is present; no new actions")
                 from contextlib import nullcontext
@@ -316,15 +371,24 @@ def main(argv=None):
                 live = a.mode == "execute"
                 if live and not os.environ.get("MAA_RUNTIME_ROOT"):
                     raise ValueError("Use the existing MAA_RUNTIME_ROOT explicitly")
-                with (exclusive_lock(runtime_root()/"state"/"workflow-serial.lock") if live else nullcontext()):
-                    handoff = observe_handoff(a.game) if live else None
+                with (exclusive_lock(runtime_root()/"state"/"workflow-serial.lock") if live and a.game != "endfield" else nullcontext()):
+                    handoff = observe_handoff(a.game) if live and a.game != "endfield" else None
                     if handoff is not None and handoff["status"] != "clear":
                         code,result = 2,{"status":"blocked","game_action_performed":False,
                                          "reason":handoff.get("reason") or
                                          "Stop other dedicated games or assistants before switching: "
                                          + ", ".join(handoff["conflicts"])}
                     else:
-                        code,result = invoke([sys.executable,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
+                        python = sys.executable
+                        if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
+                            from maa_source import checkout
+                            python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
+                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"]:
+                            from project_paths import install_path
+                            python = str(install_path("gf2") / "python/python.exe")
+                        if cmd[0] == "endfield_cloud.py":
+                            cmd.append("--workflow-output")
+                        code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                              data["retry"],read_only)
                     if handoff is not None:
                         result["handoff"] = handoff

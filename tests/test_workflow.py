@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import workflow as w
@@ -75,6 +76,36 @@ class WorkflowTest(unittest.TestCase):
             self.fail("Do not enumerate from the wrong shell")
         out = w.observe_handoff("gf2",lambda:(1,0,42),enumerate_processes)
         self.assertEqual((out["status"],out["enumeration_succeeded"]),("unverified",False))
+
+    def test_native_stdout_diagnostic_preserves_structured_report(self):
+        def run(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, 'native log\nMAA_WORKFLOW_RESULT={"status":"page_reached"}\n', '')
+        rc, doc = w.invoke(["endfield_cloud.py","--workflow-output"],{"delay_seconds":0},False,run)
+        self.assertEqual((rc, doc["result"], doc["diagnostics"]), (0,{"status":"page_reached"},"native log"))
+
+    def test_cloud_rdp_only_the_callers_single_active_unlocked_desktop(self):
+        with patch.object(w, "windows_sessions", return_value=(10,1,345)), patch(
+                "project_paths.settings", return_value={"cloud_desktop":"verified-rdp"}), patch(
+                "gf2_locked.process_session", return_value=1) as shell_session:
+            for active, caller_state, valid in [
+                ([(1,2)], {"id":1,"connection_state":0,"state":"unlocked"}, True),
+                ([(1,2)], {"id":1,"connection_state":0,"state":"locked"}, False),
+                ([(2,2)], {"id":1,"connection_state":0,"state":"unlocked"}, False),
+                ([(1,2),(3,2)], {"id":1,"connection_state":0,"state":"unlocked"}, False),
+                ([(1,0)], {"id":1,"connection_state":0,"state":"unlocked"}, False),
+            ]:
+                with self.subTest(active=active, caller=caller_state), patch.object(
+                        w,"active_wts_desktops",return_value=active), patch("gf2_locked.host_session",return_value=caller_state):
+                    if valid:
+                        self.assertEqual(w.cloud_windows_sessions(),(1,1,345))
+                        shell_session.assert_called_with(345)
+                    else:
+                        with self.assertRaises(ValueError):
+                            w.cloud_windows_sessions()
+
+    def test_remote_caller_without_cloud_opt_in_cannot_clear_handoff(self):
+        with patch.object(w,"windows_sessions",return_value=(10,1,345)), patch("project_paths.settings",return_value={}):
+            self.assertEqual(w.observe_handoff("endfield")["status"], "unverified")
 
     def test_only_verified_target_session_inventory_clears(self):
         for session, shell_visible, processes, expected in [

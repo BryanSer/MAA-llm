@@ -1,5 +1,5 @@
 """Bounded startup; a request is never treated as login or UAC approval."""
-import argparse, json, os, subprocess, time
+import argparse, json, os, subprocess, sys, time
 from pathlib import Path
 from project_paths import configured_path, config_path, install_path, require_execution, select_transport, supervised_mumu_handoff, add_native_transport_argument, is_loopback_adb_serial
 from runner import read_json, load_config, preflight, call, screenshot, game_day, exclusive_lock
@@ -64,6 +64,22 @@ def prepare(game, transport='mumu'):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--game', choices=['arknights','gf2','endfield'], required=True); p.add_argument('--execute', action='store_true'); add_native_transport_argument(p); a=p.parse_args(argv)
+    if a.game == "endfield" and a.transport != "pc":
+        if a.execute:
+            from project_paths import local_config_dir, settings
+            profile = local_config_dir()
+            env = dict(os.environ, MAA_CONFIG_DIR=str(profile))
+            if not env.get("MAA_RUNTIME_ROOT"):
+                launch = settings().get("execution", {}).get("endfield", {}).get("cloud_launch", {})
+                directory = Path(launch.get("runtime_root") or ".")
+                if not directory.is_absolute() or not (directory / "state").is_dir():
+                    raise ValueError("Configure the existing cloud_launch.runtime_root or set MAA_RUNTIME_ROOT")
+                env["MAA_RUNTIME_ROOT"] = str(directory.resolve(strict=True))
+            return subprocess.call([sys.executable, "-B", "-X", "utf8", str(Path(__file__).with_name("workflow.py")),
+                                    "step", "--game", "endfield", "--step", "launch", "--mode", "execute", "--enter-game"], env=env)
+        print(json.dumps({"game": "endfield", "transport": "cloud", "mode": "plan",
+                          "entry": "scripts/endfield_cloud.py launch --execute --enter-game"}))
+        return 0
     transport = select_transport(a.game, a.transport)
     if a.execute:
         result = prepare(a.game, transport)

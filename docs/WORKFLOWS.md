@@ -1,6 +1,6 @@
 # 终末地 / 少前 2 配置化日常
 
-`scripts/workflow.py` 是监督式单步入口，不是无人值守的一键全清。终末地用国服 PC + MaaEnd，少前 2 用独立 MuMu + 本地 ADB。两个游戏串行，启动前有进程冲突检查，遇到占用只阻止，不替你杀进程。
+`scripts/workflow.py` 是监督式单步入口，不是无人值守的一键全清。终末地用国服云网页 + 源码 MaaEnd，少前 2 用独立 MuMu + 本地 ADB。两个游戏串行，启动前有进程冲突检查，遇到占用只阻止，不替你杀进程。
 
 ## 改配置与预览
 
@@ -13,7 +13,7 @@ python scripts/workflow.py step --game endfield --step recycle-valleyiv
 python scripts/workflow.py step --game gf2 --step enter-commission
 ```
 
-详情不确定时先预览；实际执行显式选 `--mode execute`，指定原来的 `MAA_RUNTIME_ROOT`，不使用空账本。终末地按阶段传入已核实的 `--app`、`--hwnd`、`--game-pid`、`--maa-pid` 和新鲜截图 `--home-evidence`；交易另需 `--review`。核对画面后用相应的 `--mode verify`，不是用脚本退出 0 代替实机结果。
+详情不确定时先预览；实际执行显式选 `--mode execute`，指定原来的 `MAA_RUNTIME_ROOT`，不使用空账本。终末地通过 CloudWeb 识别源码外壳，实际任务使用新的云端截图和阶段审核。命令、构建和核验步骤见[源码与云端运行](SOURCE-CLOUD.md)。
 
 少前 2 的启动、进入标题、委托导航和关闭有固定指令。领奖、体力、调度、烹调等阶段由同日凭证预约和验收；未移植成安全动作的阶段仍需监督操作，`--mode execute` 不会代替这一环。例：`step --game gf2 --step tea --mode reserve --review <JSON>`；操作后再核对同一项的 `--mode verify`。 `--step verify-complete --mode verify` 核对今天所有必要项目。谷地三仓沿用监督报价和转交，不把装箱、发布、尾款写成同一步。
 

@@ -34,7 +34,7 @@ class DailyCommandTests(unittest.TestCase):
             body = json.loads(report.stdout)
             self.assertEqual(body["order"], ["arknights", "gf2", "endfield"])
             self.assertEqual(body["routes"]["gf2"]["transport"], "mumu")
-            self.assertEqual(body["routes"]["endfield"]["transport"], "pc")
+            self.assertEqual(body["routes"]["endfield"]["transport"], "cloud")
             self.assertTrue(body["runtime"]["stop_present"])
             self.assertEqual([item.name for item in root.iterdir()], ["STOP"])
 
@@ -91,7 +91,7 @@ class DailyCommandTests(unittest.TestCase):
             self.assertEqual(body["games"]["arknights"]["status"], "legacy_evidence_review")
             self.assertEqual(body["games"]["gf2"]["status"], "blocked")
             self.assertFalse(body["games"]["gf2"]["verified_complete"])
-            self.assertEqual(body["games"]["endfield"]["transport"], "pc")
+            self.assertEqual(body["games"]["endfield"]["transport"], "cloud")
 
     def test_two_entry_processes_contend_on_one_runtime_lock(self):
         with tempfile.TemporaryDirectory() as folder:

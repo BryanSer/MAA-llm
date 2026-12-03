@@ -1,13 +1,17 @@
 ---
 name: maa-endfield
-description: 监督和审计明日方舟终末地 MuMu 日常与显式旧 PC 路径。区分核心、环境监测、物资调度、礼物、转交尾款、信用购物和回收的真实证据。
+description: 监督和审计明日方舟终末地 CloudWeb 源码日常与历史账本。区分核心、环境监测、物资调度、礼物、转交尾款、信用购物和回收的真实证据。
 ---
 
 # 终末地日常
 
 以本文件向上三级为仓库根目录，保留完整仓库。先读 [运行说明](../../../docs/RUNBOOK.md)、[恢复说明](../../../docs/RECOVERY.md) 和 [验证边界](../../../docs/VALIDATION.md)。
 
-## 默认：MuMu 官服 Android
+## 默认云终末地
+
+使用[源码 CloudWeb 运行说明](../../../docs/SOURCE-CLOUD.md)和 workflow.py 逐阶段执行，使用现有共享账本和云游戏实时截图。检查 controller 支持范围以及每次真实结果。
+
+## 历史 MuMu 官服 Android
 
 先读 [MuMu 路由与固定清单](../../../docs/MUMU-DAILY.md) 和 [证据命令](../../../docs/MUMU-EVIDENCE.md)。用专用实例与精确 loopback serial，核对官方游戏包、渠道、相同账号和新鲜 guest 主页。安装、标题与官方协议界面均不证明已登入或日常适配。现未验收完整 Android 游戏日常、真锁屏或无人值守；版本不合、未登录或证据欠缺就停，不回退 PC 或搬用 Win32 入口。
 

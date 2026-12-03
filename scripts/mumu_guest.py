@@ -453,6 +453,9 @@ def acknowledge(root, guest, receipt, reason, reviewed, authorize):
 def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, authorize=require_execution):
     need(guest.game == "gf2" and reviewed, "only explicitly reviewed GF2 guest gestures are enabled")
     need(bool(navigation) != bool(item), "choose non-spending navigation or a reserved daily item")
+    source_claim = action == "source-daily-reward"
+    if source_claim:
+        need(item == "daily-rewards" and not xy, "source reward requires the GF2 daily-rewards reservation")
     authorize(guest.game)
     with exclusive_lock(root/"state/pipeline.lock"):
         stop(root)
@@ -483,6 +486,25 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
             from mumu_daily import current_items, load_record
             need(not any((load_record(root,"gf2",name,utcnow()) or {}).get("status") == "reserved"
                          for name in current_items(root, "gf2", utcnow())), "finish the reserved GF2 item before unscoped navigation")
+        source_meta = {}
+        source_latch = None
+        if item == "daily-rewards":
+            from mumu_daily import game_day
+            source_day = game_day(utcnow())
+            source_latch = contained(root, f"state/guest-steps/gf2-{source_day}-source-daily-reward.json")
+            need(not source_latch.exists(), "daily source reward already submitted; review the original receipt")
+        if source_claim:
+            from gf2_source import prepare_reward
+            need(not expected.get("navigation_anchor"), "source claim requires a reviewed full guest frame")
+            need(before.get("facts", {}).get("daily_activity_rewards_only") is True,
+                 "reserve only the daily activity reward on the reviewed daily-orders page")
+            need(before["screens"]["primary"]["sha256"] == expected["frame"]["sha256"],
+                 "source reward must use the daily-orders frame reviewed at reservation")
+            if before.get("guest_proof"):
+                need(before["guest_proof"]["sha256"] == sha(contained(root,receipt).read_bytes()),
+                     "use the guest frame bound to this reward reservation")
+            need(guest.identity() == expected["identity"], "GF2 guest changed before source preparation")
+            submit, source_meta = prepare_reward(guest)
         current = guest.capture()
         ident, image, current_at, size = current
         glyph_box = None
@@ -523,22 +545,23 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
                  "guest state or frame changed; capture and review again")
         age = (utcnow()-stamp(expected["captured_at"])).total_seconds()
         need(0 <= age <= TTL,"guest probe expired; capture new evidence")
-        w,h = size
-        n = 2 if action == "tap" else 5
-        need(len(xy) == n and all(type(k) is int for k in xy), "invalid raw gesture arguments")
-        points = xy[:2] if action == "tap" else xy[:4]
-        need(all(0 <= k < (w if i%2==0 else h) for i,k in enumerate(points)),
-             "gesture outside guest frame")
-        need(action == "tap" or 100 <= xy[4] <= 3000, "swipe duration outside reviewed bound")
-        if anchor is not None:
-            x1,y1,x2,y2 = anchor["rect"]
-            need(all(x1 <= x < x2 and y1 <= y < y2 for x,y in zip(points[::2],points[1::2])),
-                 "gesture must stay inside reviewed navigation anchor")
-            if glyph_box is not None:
-                gx1,gy1,gx2,gy2=glyph_box
-                xx,yy=xy[0]-x1,xy[1]-y1
-                need(gx1 <= xx <= gx2 and gy1 <= yy <= gy2,
-                     "navigation tap must target the verified visible control bounds")
+        if not source_claim:
+            w,h = size
+            n = 2 if action == "tap" else 5
+            need(len(xy) == n and all(type(k) is int for k in xy), "invalid raw gesture arguments")
+            points = xy[:2] if action == "tap" else xy[:4]
+            need(all(0 <= k < (w if i%2==0 else h) for i,k in enumerate(points)),
+                 "gesture outside guest frame")
+            need(action == "tap" or 100 <= xy[4] <= 3000, "swipe duration outside reviewed bound")
+            if anchor is not None:
+                x1,y1,x2,y2 = anchor["rect"]
+                need(all(x1 <= x < x2 and y1 <= y < y2 for x,y in zip(points[::2],points[1::2])),
+                     "gesture must stay inside reviewed navigation anchor")
+                if glyph_box is not None:
+                    gx1,gy1,gx2,gy2=glyph_box
+                    xx,yy=xy[0]-x1,xy[1]-y1
+                    need(gx1 <= xx <= gx2 and gy1 <= yy <= gy2,
+                         "navigation tap must target the verified visible control bounds")
         used = contained(root,"state/guest-steps/"+expected["integrity_sha256"]+".json")
         used.parent.mkdir(parents=True,exist_ok=True)
         stop(root)
@@ -546,12 +569,20 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         submission = {"status":"reserved_no_replay", "action":action, "game":guest.game,
                       "item":item, "probe_sha256":expected["integrity_sha256"],
                       "submitted_at":utcnow().isoformat()}
+        if source_claim:
+            need(not used.exists(), "this reviewed probe already has a guest submission")
+            need(game_day(utcnow()) == source_day, "game day changed before source claim")
+            submission["source"] = source_meta
+            save(source_latch, submission, exclusive=True)
         save(used, submission, exclusive=True)
         save(unresolved(root), submission)
         try:
             need(guest.identity() == ident, "official app changed just before input")
             need(activity_end is None or utcnow() < activity_end, "activity combat window has ended")
-            guest.adb("shell","input",action,*(str(i) for i in xy))
+            if source_claim:
+                submit()
+            else:
+                guest.adb("shell","input",action,*(str(i) for i in xy))
             time.sleep(0.5)
             later = guest.capture()
             need(later[0] == ident, "target changed after guest input")
@@ -569,7 +600,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
 
 def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=require_execution):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("probe","tap","swipe","acknowledge"))
+    p.add_argument("action", choices=("probe","tap","swipe","acknowledge","source-daily-reward"))
     p.add_argument("--game", choices=(*PACKAGES,"endfield"), required=True)
     p.add_argument("--probe-proof")
     p.add_argument("--reviewed-frame", action="store_true")
@@ -600,12 +631,13 @@ def main(argv=None, *, root=ROOT, load_config=config, command=run, authorize=req
                  "acknowledgment takes a fresh probe and reason, never input")
             result=acknowledge(root,guest,a.probe_proof,a.reason,a.reviewed_frame,authorize)
         else:
-            need(a.probe_proof and a.xy and a.anchor_profile=="exact" and not (a.reason or a.anchor), "gesture requires reviewed probe and raw coordinates")
+            need(a.probe_proof and (a.xy or a.action == "source-daily-reward") and a.anchor_profile=="exact"
+                 and not (a.reason or a.anchor), "gesture requires a reviewed probe and an input target")
             result=gesture(root,guest,a.action,a.probe_proof,a.xy,reviewed=a.reviewed_frame,
                            navigation=a.navigation,item=a.item,authorize=authorize)
         print(json.dumps(result,ensure_ascii=False))
         return 3 if result.get("status") == "unknown_after_submission" else 0
-    except (Blocked, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, zlib.error) as exc:
+    except (Blocked, OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError, subprocess.SubprocessError, zlib.error) as exc:
         print(json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))
         return 2
 
