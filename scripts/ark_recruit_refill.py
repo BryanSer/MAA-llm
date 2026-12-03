@@ -96,9 +96,10 @@ def review_slot(slot, stage, data, record, *, get_pool=read_pool, get_policy=rea
              and f.get("refresh_or_expedite_used") is False,
              "ordinary permit/LMD delta or no-refresh/no-expedite proof missing")
         return
+    # Fresh same-slot evidence is enough; an unrelated expedite run is not a prerequisite.
     need(stage == "reserve" and {"overview", "confirm"} <= screens.keys()
-         and f.get("slot_state") == "empty" and f.get("expedite_phase_ended") is True
-         and f.get("paid_prompt") is False, "empty slot and post-expedite confirmation evidence required")
+         and f.get("slot_state") == "empty" and f.get("paid_prompt") is False,
+         "empty slot and current confirmation without a paid prompt required")
     result = decide(f.get("tags"), f.get("permit_count"), get_pool(), get_policy())
     need(result["action"] == "start", "unsafe or ineligible slot: " + result["action"])
     need(f.get("selected_tags") == result["selected_tags"]

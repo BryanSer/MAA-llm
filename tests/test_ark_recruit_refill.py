@@ -76,15 +76,19 @@ class RefillTests(unittest.TestCase):
                 r.read_policy()
 
     def test_reserve_and_verify_evidence(self):
-        facts = {"slot": 1, "slot_state": "empty", "expedite_phase_ended": True, "paid_prompt": False,
+        facts = {"slot": 1, "slot_state": "empty", "paid_prompt": False,
                  "tags": self.tags, "permit_count": 9, "selected_tags": ["重装干员", "位移"],
                  "duration_minutes": 540, "permit_cost": 1, "lmd": 100, "quoted_lmd": 0}
         before = {"facts": facts, "screens": {"overview": {}, "confirm": {}}}
         kwargs = {"get_pool": lambda: self.pool, "get_policy": lambda: r.POLICY}
         for invalid in ({"slot": 2}, {"duration_minutes": 60}, {"paid_prompt": True},
-                        {"selected_tags": ["位移"]}, {"expedite_phase_ended": False}):
+                        {"selected_tags": ["位移"]}, {"slot_state": "candidate_ready"},
+                        {"permit_count": 0}, {"tags": self.tags[:-1] + [r.TOP]}):
             with self.subTest(invalid=invalid), self.assertRaises(r.Blocked):
                 r.review_slot(1, "reserve", {**before, "facts": {**facts, **invalid}}, None, **kwargs)
+        for legacy_phase in ({}, {"expedite_phase_ended": False}, {"expedite_phase_ended": True}):
+            with self.subTest(legacy_phase=legacy_phase):
+                r.review_slot(1, "reserve", {**before, "facts": facts | legacy_phase}, None, **kwargs)
         r.review_slot(1, "reserve", before, None, **kwargs)
         self.assertEqual(facts["refill_plan"]["minimum_stars_if_tags_hold"], 5)
         f = {"slot": 1, "slot_state": "running", "selected_tags": facts["selected_tags"],

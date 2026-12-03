@@ -178,7 +178,7 @@ class MuMuDailyTests(unittest.TestCase):
         hold.update(observation="ineligible", reason="top_senior_hold")
         before = self.review(item, game="arknights", slot=1, slot_state="empty",
                              tags=tags[:-1]+["医疗干员"], permit_count=4, paid_prompt=False,
-                             expedite_phase_ended=True, selected_tags=["医疗干员"],
+                             selected_tags=["医疗干员"],
                              duration_minutes=540, permit_cost=1, lmd=100, quoted_lmd=0)
         before["screens"].update(overview=self.frame(self.now), confirm=self.frame(self.now))
         with patch.object(r, "read_pool", return_value=pool):
@@ -192,7 +192,11 @@ class MuMuDailyTests(unittest.TestCase):
         def review(slot, stage, data, record):
             return r.review_slot(slot, stage, data, record, get_pool=lambda: pool, get_policy=lambda: r.POLICY)
         with patch.object(m, "recruit_refill_review", side_effect=review):
+            # A permitted empty slot must not depend on slot 1's six-star hold
+            # or on a receipt for a separate expedited-recruitment run.
             self.assertEqual(self.call(item, "reserve", before, game="arknights")["status"], "reserved")
+            with self.assertRaisesRegex(m.Blocked, "existing attempt"):
+                self.call(item, "reserve", before, game="arknights")
             after = self.review(item, game="arknights", seconds=5, slot=2, slot_state="running",
                                 permit_count=3, lmd=100, selected_tags=["医疗干员"], remaining_seconds=32395,
                                 refresh_or_expedite_used=False)
