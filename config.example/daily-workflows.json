@@ -7,257 +7,183 @@
   },
   "games": {
     "endfield": {
-      "transport": "pc",
+      "transport": "cloud",
       "steps": [
         {
           "id": "launch",
-          "adapter": "endfield-launch"
+          "adapter": "cloud"
         },
         {
           "id": "safe-maintenance",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "inventory",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "recover-activity-rewards",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "visit-friends",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "dijiang-cabins",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "environment-monitoring",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "elastic-sell",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "elastic-buy",
-          "adapter": "mxu"
+          "adapter": "cloud"
         },
         {
           "id": "tail-valleyiv",
-          "adapter": "extra",
-          "phase": "tail",
-          "region": "valleyiv"
+          "adapter": "cloud"
         },
         {
           "id": "tail-wuling",
-          "adapter": "extra",
-          "phase": "tail",
-          "region": "wuling"
+          "adapter": "cloud"
         },
         {
           "id": "gift-breeze_of_kjersch",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "breeze_of_kjersch"
+          "adapter": "cloud"
         },
         {
           "id": "gift-tidestone_specimen",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "tidestone_specimen"
+          "adapter": "cloud"
         },
         {
           "id": "gift-simonch_shawl",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "simonch_shawl"
+          "adapter": "cloud"
         },
         {
           "id": "gift-frontiers_watch",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "frontiers_watch"
+          "adapter": "cloud"
         },
         {
           "id": "gift-aurylene_camera",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "aurylene_camera"
+          "adapter": "cloud"
         },
         {
           "id": "gift-cosmic_gate_puzzle",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "cosmic_gate_puzzle"
+          "adapter": "cloud"
         },
         {
           "id": "gift-surfing_festival_ticket",
-          "adapter": "extra",
-          "phase": "gifts",
-          "region": "valleyiv",
-          "unit": "surfing_festival_ticket"
+          "adapter": "cloud"
         },
         {
           "id": "transfer-OriginiumSciencePark",
-          "adapter": "valley",
-          "unit": "OriginiumSciencePark"
+          "adapter": "cloud"
         },
         {
           "id": "transfer-OriginLodespring",
-          "adapter": "valley",
-          "unit": "OriginLodespring"
+          "adapter": "cloud"
         },
         {
           "id": "transfer-PowerPlateau",
-          "adapter": "valley",
-          "unit": "PowerPlateau"
+          "adapter": "cloud"
         },
         {
           "id": "transfer-WulingCity",
-          "adapter": "extra",
-          "phase": "delivery",
-          "region": "wuling",
-          "unit": "WulingCity"
+          "adapter": "cloud"
         },
         {
           "id": "transfer-TestArea",
-          "adapter": "extra",
-          "phase": "delivery",
-          "region": "wuling",
-          "unit": "TestArea"
+          "adapter": "cloud"
         },
         {
           "id": "recycle-valleyiv",
-          "adapter": "extra",
-          "phase": "recycle",
-          "region": "valleyiv"
+          "adapter": "cloud"
         },
         {
           "id": "recycle-wuling",
-          "adapter": "extra",
-          "phase": "recycle",
-          "region": "wuling"
+          "adapter": "cloud"
         },
         {
           "id": "credit-claim",
-          "adapter": "extra",
-          "phase": "credit-claim"
+          "adapter": "cloud"
         },
         {
           "id": "credit-Oroberyl-0",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "Oroberyl",
-          "cycle": 0
+          "adapter": "cloud"
         },
         {
           "id": "credit-ArsenalTicket-0",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "ArsenalTicket",
-          "cycle": 0
+          "adapter": "cloud"
         },
         {
           "id": "credit-refresh-0",
-          "adapter": "extra",
-          "phase": "credit-refresh",
-          "cycle": 0
+          "adapter": "cloud"
         },
         {
           "id": "credit-Oroberyl-1",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "Oroberyl",
-          "cycle": 1
+          "adapter": "cloud"
         },
         {
           "id": "credit-ArsenalTicket-1",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "ArsenalTicket",
-          "cycle": 1
+          "adapter": "cloud"
         },
         {
           "id": "credit-refresh-1",
-          "adapter": "extra",
-          "phase": "credit-refresh",
-          "cycle": 1
+          "adapter": "cloud"
         },
         {
           "id": "credit-Oroberyl-2",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "Oroberyl",
-          "cycle": 2
+          "adapter": "cloud"
         },
         {
           "id": "credit-ArsenalTicket-2",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "ArsenalTicket",
-          "cycle": 2
+          "adapter": "cloud"
         },
         {
           "id": "credit-refresh-2",
-          "adapter": "extra",
-          "phase": "credit-refresh",
-          "cycle": 2
+          "adapter": "cloud"
         },
         {
           "id": "credit-Oroberyl-3",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "Oroberyl",
-          "cycle": 3
+          "adapter": "cloud"
         },
         {
           "id": "credit-ArsenalTicket-3",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "ArsenalTicket",
-          "cycle": 3
+          "adapter": "cloud"
         },
         {
           "id": "credit-refresh-3",
-          "adapter": "extra",
-          "phase": "credit-refresh",
-          "cycle": 3
+          "adapter": "cloud"
         },
         {
           "id": "credit-Oroberyl-4",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "Oroberyl",
-          "cycle": 4
+          "adapter": "cloud"
         },
         {
           "id": "credit-ArsenalTicket-4",
-          "adapter": "extra",
-          "phase": "credit-buy",
-          "unit": "ArsenalTicket",
-          "cycle": 4
+          "adapter": "cloud"
         },
         {
           "id": "credit-review",
-          "adapter": "extra",
-          "phase": "credit-review"
+          "adapter": "cloud"
+        },
+        {
+          "id": "claim-daily-rewards",
+          "adapter": "cloud"
         },
         {
           "id": "daily-audit",
-          "adapter": "endfield-audit"
+          "adapter": "cloud"
         },
         {
           "id": "close",
-          "adapter": "mxu"
+          "adapter": "cloud"
         }
       ]
     },

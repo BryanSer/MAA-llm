@@ -25,7 +25,9 @@ def read_json(path):
 
 def load_config(path):
     c = read_json(path)
-    for key in ("maa_dir", "adb_path", "mumu_cli"):
+    from project_paths import install_path
+    c["maa_dir"] = str(install_path("arknights"))
+    for key in ("adb_path", "mumu_cli"):
         if c.get(key): c[key] = str(resolve_user_path(c[key]))
     return c
 

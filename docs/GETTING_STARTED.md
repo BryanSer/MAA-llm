@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 明日方舟 | MAA v6.22.0 / MuMu ADB | 已有监督锁屏实测，后续必须逐次核验 |
 | 少女前线 2 | MaaGF2Exilium v2.8.6 / 官服 MuMu ADB | ADB 监督路径，锁屏需证明当前 guest；旧 PC 为独立 v2.8.4 |
-| 终末地 | MuMu 默认，MaaEnd v3.1.0 / Framework v5.16.1 的 Win32 为独立旧路径 | MuMu 目前仅能证明安装与启动，不证明登录后日常 |
+| 终末地 | 源码 MaaEnd v3.4.0-beta.5 / CloudWeb | 实机验证单项领奖，其他范围详见源码与云端运行 |
 
 这些是已审阅的固定版本，不是“当前最新版”推荐。不要将最新版资源混入固定版本目录。先查看 [验证边界](VALIDATION.md)。
 
@@ -34,7 +34,7 @@ python scripts/bootstrap.py init --execute
 
 config.local/runtime.json 中：
 
-- installations.arknights / gf2 / endfield：已有上游安装目录；留空时使用仓库 tools/<game>/<固定版本>。
+- source_root 指向包含三个上游 Git 工作区的目录，默认是 tools/sources。
 - paths.gf2_game：仅给明确选择了旧 PC 路径的人填写少前 2 游戏可执行文件。
 - paths.endfield_launcher / endfield_game：仅给明确选择了旧 PC 路径的人填写终末地官方启动器与游戏可执行文件。
 - execution.<游戏>.enabled：初始为 false。
@@ -42,28 +42,18 @@ config.local/runtime.json 中：
 
 `config.local/mumu-supervised.json` 要逐游戏核对并填写专用实例的 `vm_index`、`serial`，完成当前绑定审核后才将对应 `enabled` 设为 `true`。样例默认关闭，不包含可直接使用的设备地址。此开关不替代 `runtime.json` 的执行授权。
 
-路径由你填写，可以使用相对仓库根目录的路径。明日方舟旧执行脚本还需在两个配置中填写 maa_dir、adb_path、mumu_cli、serial、vm_index；不要复制别人的 ADB serial 或进程信息。只有首页和配置已经核验时才能设置 ready=true。
+路径由你填写，可以使用相对仓库根目录的路径。明日方舟旧执行脚本还需在两个配置中填写 adb_path、mumu_cli、serial、vm_index；不要复制别人的 ADB serial 或进程信息。只有首页和配置已经核验时才能设置 ready=true。
 
 ## 4. 准备上游软件
 
-可以指向已有的匹配版本，也可使用下载器。例如：
-
-~~~powershell
-python scripts/bootstrap.py download --game arknights
-# 先审阅版本、URL、大小、SHA-256，再执行：
-python scripts/bootstrap.py download --game arknights --execute
-~~~
-
-游戏标识为 arknights / gf2 / endfield。下载器从对应官方上游 GitHub release 获取固定资产，校验元数据与实际 SHA-256，检查 ZIP 路径、链接、设备名及解压量后安装到 tools/。不覆盖已有版本、不运行 EXE。
-
-游戏客户端、模拟器、运行库和官方启动器请自行从各自官方渠道准备。本工具不提供账号、代理服务或第三方分发包，也不自动处理协议、登录、验证码、UAC。
+按[源码与云端运行](SOURCE-CLOUD.md)取得固定提交、构建并检查三个助手。
 
 ## 5. 先预览，再逐阶段运行
 
 ~~~powershell
 python scripts/mumu_daily.py plan --game arknights
 python scripts/mumu_daily.py plan --game gf2
-python scripts/mumu_daily.py plan --game endfield
+python scripts/workflow.py plan --game endfield
 python scripts/mumu_daily.py status --game gf2
 ~~~
 

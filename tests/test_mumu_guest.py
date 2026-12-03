@@ -151,6 +151,33 @@ class GuestCliTests(unittest.TestCase):
         self.assertFalse(response["game_action_performed"])
         self.assertIn(why, response["reason"])
 
+    def test_source_claim_reuses_reservation_and_never_falls_back_to_coordinates(self):
+        probe = self.probe()
+        frame = json.loads((self.root / probe["probe"]).read_text("utf8"))
+        before = {"binding":{k:self.cfg[k] for k in ("vm_index","serial")},
+                  "guest_identity":frame["identity"],"facts":{"daily_activity_rewards_only":True},
+                  "screens":{"primary":{"sha256":frame["frame"]["sha256"]}}}
+        args = ("source-daily-reward","--probe-proof",probe["probe"],"--reviewed-frame","--item","daily-rewards")
+        with patch("mumu_daily.load_record", return_value=None), patch("gf2_source.prepare_reward") as prepare:
+            self.expect_blocked(self.cli(*args), "reservation")
+            prepare.assert_not_called()
+        with patch("mumu_daily.load_record", return_value={"status":"reserved","before":before}), patch(
+                "gf2_source.prepare_reward") as prepare:
+            calls=[]
+            def submit():
+                entries=list((self.root/"state/guest-steps").glob("*-source-daily-reward.json"))
+                self.assertEqual(len(entries),1)
+                self.assertEqual(json.loads(entries[0].read_text("utf8"))["source"]["entry"],"fixture")
+                calls.append(True)
+            prepare.return_value = (submit,{"entry":"fixture"})
+            code,result=self.cli(*args)
+            self.assertEqual((code,result["status"]),(0,"input_sent_effect_unverified"))
+            next_frame=self.probe()
+            self.expect_blocked(self.cli("source-daily-reward","--probe-proof",next_frame["probe"],"--reviewed-frame",
+                                         "--item","daily-rewards"),"already submitted")
+            self.assertEqual(calls,[True])
+            self.assertEqual(self.inputs,[])
+
     def test_activity_confirmation_matches_exact_probe_and_point(self):
         import mumu_daily as d
         from gf2_zero_stamina import scope_key

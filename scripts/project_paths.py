@@ -49,8 +49,8 @@ def resolve_user_path(value):
     return (path if path.is_absolute() else PROJECT/path).resolve()
 
 def install_path(game):
-    value = settings().get('installations', {}).get(game)
-    return resolve_user_path(value) if value else PROJECT / 'tools' / game / VERSIONS[game]
+    from maa_source import checkout
+    return checkout(game) / "install"
 
 def configured_path(key):
     value = settings().get('paths', {}).get(key)
@@ -87,14 +87,18 @@ def require_native_pc(game, transport='mumu'):
         raise ValueError(supervised_mumu_handoff(game) + '; use --transport pc only when specifically opting in to the Windows route')
 
 
-def require_execution(game):
+def require_execution(game, *, cloud_launch=False):
     """New checkouts cannot replay an already-used game day by default."""
     local = local_config_dir() / 'runtime.json'
     if not local.is_file():
         raise RuntimeError('Initialize and review config.local/runtime.json before execution')
     data = settings()
     activation = data.get('execution', {}).get(game, {})
-    if activation.get('enabled') is not True:
+    launch = activation.get("cloud_launch", {}) if game == "endfield" and cloud_launch else {}
+    launch_root = Path(launch.get("runtime_root") or ".")
+    allowed_launch = (launch.get("enabled") is True and launch_root.is_absolute()
+                      and launch_root.resolve(strict=True) == runtime_root())
+    if activation.get('enabled') is not True and not allowed_launch:
         raise RuntimeError('Execution is disabled for ' + game)
     earliest = dt.date.fromisoformat(activation.get('not_before_game_day', ''))
     today = (dt.datetime.now(dt.timezone(dt.timedelta(hours=8))) - dt.timedelta(hours=4)).date()

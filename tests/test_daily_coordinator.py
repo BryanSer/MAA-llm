@@ -38,7 +38,7 @@ class CoordinatorTests(unittest.TestCase):
    r=subprocess.run([sys.executable,str(ROOT/'prepare_game.py'),'--game',g],capture_output=True)
    self.assertEqual(r.returncode,0,r.stderr)
    self.assertEqual(json.loads(r.stdout)['mode'],'plan')
-   self.assertEqual(json.loads(r.stdout)['transport'],'mumu')
+   self.assertEqual(json.loads(r.stdout)['transport'],'cloud' if g == 'endfield' else 'mumu')
 
  def test_commands_preserve_supervisor_evidence(self):
   ark=d.command('arknights',stage_evidence='stage.png')
@@ -51,7 +51,7 @@ class CoordinatorTests(unittest.TestCase):
  def test_default_never_dispatches_or_prepares_pc(self):
   for game in ('gf2','endfield'):
    with patch.object(d,'install_path',side_effect=AssertionError('native path')),patch.object(prep,'require_execution',side_effect=AssertionError('authorization gate reached')),patch.object(prep,'targets',side_effect=AssertionError('native path')):
-    with self.assertRaisesRegex(ValueError,'mumu_daily.py'):
+    with self.assertRaisesRegex(ValueError,'workflow.py' if game == 'endfield' else 'mumu_daily.py'):
      d.command(game,hwnd=123,instance='dot-safe-test',screen_evidence='screen.png')
     with self.assertRaisesRegex(ValueError,'mumu_daily.py'):prep.prepare(game)
  def test_no_ark_pc(self):

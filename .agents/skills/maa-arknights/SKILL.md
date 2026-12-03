@@ -14,7 +14,7 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 ## 固定流程
 
 1. 从仓库根运行 python scripts/daily_pipeline.py status、python scripts/daily_audit.py。北京时间 04:00 切日。核对旧工作副本与本副本账本；不能用新目录避开当天已执行记录。
-2. 配置缺失时按 [README](../../../README.md) 初始化。下载只用 scripts/bootstrap.py 的 arknights 固定官方 release。默认预览，执行需显式 --execute；不覆盖原安装。
+2. 配置缺失时按 [README](../../../README.md) 初始化。用 scripts/maa_source.py 的 arknights 固定提交构建 MaaCore 和 Python 绑定。默认预览，执行需显式 --execute；不覆盖原安装。
 3. 准备启动用 python scripts/prepare_game.py --game arknights，获授权后加 --execute。核对官方服、MuMu 实例和 loopback ADB serial；检查真实进程、登录与当前画面。
 4. TL-9 已关闭。没有用户新增的精确关卡授权、适配和当前可代理证据时跳过战斗，不运行曾指定 TL-9 的基础战斗命令，不耗理智；非战斗阶段独立核验。不自动换关。
 5. 公招加急、全部基建、信用购买、领奖用 `scripts/ark_operations_v2.py` 单轮。若已有用户手动开出的六星槽且 v2 无法避开，不运行会接管该槽的整轮；只执行可独立安全验证的项目。先无参数预览，再 --execute --home-reviewed --home-evidence <五分钟内主页PNG>。不串联旧 operations、accelerated 或补打脚本。

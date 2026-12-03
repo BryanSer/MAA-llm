@@ -62,6 +62,9 @@ def next_action(state, transport="mumu"):
   from daily_audit import audited_next
   return audited_next(state,ROOT)[0]
  item=state['games'][game];phase=item['phase']
+ if game == 'endfield' and transport != 'pc' and phase in ('pending','prepared'):
+  return {'game':game,'phase':phase,'transport':'cloud','action':'use_cloud_workflow',
+          'handoff':'python scripts/workflow.py plan --game endfield'}
  if game != 'arknights' and transport == 'mumu' and phase == 'prepared':
   return {'game':game,'phase':phase,'transport':transport,'action':'inspect_existing_preparation_do_not_switch_transport'}
  if game != 'arknights' and transport == 'mumu' and phase == 'pending':
@@ -69,6 +72,8 @@ def next_action(state, transport="mumu"):
  return {'game':game,'phase':phase,'action':{'pending':'prepare_and_inspect_login','prepared':'run_authorized_adapter','running':'inspect_existing_pid_and_receipt_do_not_restart','awaiting_verification':'inspect_live_rewards_and_save_verified_receipt','verified':'close_game_and_corresponding_maa_then_verify_process_absence','blocked':'report_blocker_do_not_retry'}[phase]}
 
 def command(game,hwnd=None,instance=None,stage_evidence=None,screen_evidence=None,transport='mumu'):
+ if game == 'endfield' and transport != 'pc':
+  raise ValueError('Endfield daily uses CloudWeb: python scripts/workflow.py plan --game endfield')
  transport=select_transport(game,transport)
  if game!='arknights' and transport=='mumu':raise ValueError(supervised_mumu_handoff(game))
  py=sys.executable
@@ -97,6 +102,8 @@ def main(argv=None):
   game=a.game or next_game(state)
   if not game:raise ValueError('Day already closed; no replay')
   transport=select_transport(game,a.transport)
+  if a.action in ('prepared','run') and game=='endfield' and transport!='pc':
+   raise ValueError('Endfield daily uses CloudWeb: python scripts/workflow.py plan --game endfield')
   if a.action in ('prepared','run') and game!='arknights' and transport=='mumu':
    raise ValueError(supervised_mumu_handoff(game))
   item=state['games'][game]

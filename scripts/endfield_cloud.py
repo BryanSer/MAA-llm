@@ -1,0 +1,795 @@
+"""Run one reviewed MaaEnd source task in the official CloudWeb window."""
+import argparse
+from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import time
+import uuid
+
+from maa_source import PINS, catalog, checkout, definition, verify
+from project_paths import config_path, require_execution, runtime_root
+from endfield_extras import cloud_extra, cloud_extra_request
+from runner import atomic_json, exclusive_lock, game_day
+
+# Workflow step -> Project Interface definition. A supported upstream task can still
+# need a region-, order- or budget-specific adapter before it is safe to submit.
+TASKS = {
+    "safe-maintenance": "DijiangRewards", "recover-activity-rewards": "DailyRewards",
+    "visit-friends": "VisitFriends", "dijiang-cabins": "DijiangRewards",
+    "environment-monitoring": "EnvironmentMonitoring", "elastic-sell": "AutoSell",
+    "elastic-buy": "AutoStockpile", "inventory": "ProtocolSpace",
+    "recycle-valleyiv": "ResourceRecycleStation", "recycle-wuling": "ResourceRecycleStation",
+    "close": "CloseGameCloudWeb", "claim-daily-rewards": "DailyRewards",
+}
+FAMILIES = {"tail-": "DeliveryJobs", "transfer-": "DeliveryJobs", "gift-": "AutoStockStaple",
+            "credit-": "CreditShoppingN2"}
+IMPLEMENTED = {"safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
+               "dijiang-cabins", "recycle-valleyiv", "recycle-wuling", "inventory", "elastic-buy", "elastic-sell", "claim-daily-rewards"}
+
+
+def task_name(step):
+    if step in TASKS:
+        return TASKS[step]
+    return next((task for prefix, task in FAMILIES.items() if step.startswith(prefix)), None)
+
+
+def runnable(step):
+    return step in IMPLEMENTED or (cloud_extra(step) is not None and step != "credit-review")
+
+
+def description(step, index):
+    if step in {"launch", "close", "daily-audit"}:
+        return {"step": step, "kind": "lifecycle" if step != "daily-audit" else "audit",
+                "adapter_available": True}
+    task = task_name(step)
+    if not task or task not in index["tasks"]:
+        raise ValueError("Unknown CloudWeb source task for " + step)
+    row = index["tasks"][task]
+    if step == "elastic-sell":
+        return {"step": step, "task": task, **row, "adapter_available": row["entry"] == "AutoSellMain",
+                "adapter": "local_cloud_sell", "live_trade_verified": True, "verified_mode": "supervised_single_form"}
+    return {"step": step, "task": task, **row, "adapter_available": runnable(step) and row["supported"],
+            "supervised_journal": step.startswith("transfer-")}
+
+
+def inventory_overrides():
+    """Materialize the fixed inventory policy against the options of the pinned source."""
+    from maa_source import interface_tasks
+    from policy_integrity import read_policy
+    root = checkout("endfield") / "assets"
+    _, definitions = interface_tasks(root, definition(root / "interface.json"), "CloudWeb")
+    selected = read_policy("endfield-target-inventory-request.json")["options"]
+    if (selected["ProtocolSpaceMode"], selected["ProtocolSpaceUseSpMedication"],
+            selected["ProtocolSpaceObtainModeClaim"]) != ("TargetInventory", "EndTask", "ObtainScaling1"):
+        raise ValueError("Inventory requires natural sanity, one reward and the target inventory")
+    result = {}
+    def merge(dest, patch):
+        for key, value in patch.items():
+            if isinstance(value, dict) and isinstance(dest.get(key), dict):
+                merge(dest[key], value)
+            else:
+                dest[key] = value
+    for key, choice in selected.items():
+        opt = definitions[key]
+        if opt["type"] == "input":
+            template = json.dumps(opt["pipeline_override"], ensure_ascii=False)
+            for field in opt["inputs"]:
+                name = field["name"]
+                value = choice[name]
+                if not re.fullmatch(field["verify"], str(value)):
+                    raise ValueError("Invalid fixed inventory target " + name)
+                marker = "{" + name + "}"
+                template = template.replace(json.dumps(marker), str(int(value))).replace(marker, str(int(value)))
+            merge(result, json.loads(template))
+        else:
+            cases = {case["name"]: case for case in opt["cases"]}
+            for value in choice if isinstance(choice, list) else [choice]:
+                merge(result, cases[value].get("pipeline_override", {}))
+    return result
+
+
+def request(step, index, review=None):
+    from endfield_mxu_basic import daily_policy, tasks
+    row = description(step, index)
+    if not row["adapter_available"] or "entry" not in row:
+        raise ValueError("This phase needs a reviewed CloudWeb adapter: " + step)
+    entry, override = row["entry"], {}
+    if step == "recover-activity-rewards":
+        # Caller is already on the reviewed daily list. Force recognition before
+        # exactly one click and terminate without navigating or claiming another row.
+        entry = "CloudClaimOneReviewedDaily"
+        override = {entry: {"next": ["DailyTaskClaimSingleReward"], "timeout": 1000},
+                    "DailyTaskClaimSingleReward": {"next": [], "max_hit": 1}}
+    elif step == "claim-daily-rewards":
+        # Use the source daily list only. Exclude all growth/crafting branches.
+        entry = "DailyTaskStart"
+        override = {name: {"enabled": False} for name in ("DailyTaskCheckActivityStatus",
+                    "DailyTaskUpgradeWeapon", "DailyTaskCreation", "DailyTaskAssemble",
+                    "DailyTaskLevelUpOperator", "DailyTaskActivityFullCheck")}
+    elif step == "elastic-sell":
+        from endfield_extras import cloud_sell_overrides
+        override = cloud_sell_overrides()
+    elif step == "inventory":
+        override = inventory_overrides()
+    elif step == "safe-maintenance":
+        override = json.loads(tasks()[0]["pipeline_override"])
+    elif step in ("visit-friends", "dijiang-cabins", "elastic-buy"):
+        override = daily_policy()["native"][step]["pipeline_override"]
+    elif cloud_extra(step):
+        _, entry, override = cloud_extra_request(step, review or {})
+    return entry, override
+
+
+def verify_visual(root, step, image, note, result=None):
+    from endfield_mxu_basic import digest
+    day = game_day()
+    if not note or not note.strip() or image is None:
+        raise ValueError("Supply the observed result and the reviewed image")
+    link = attempt_file(root, day, step)
+    with exclusive_lock(root / "state/pipeline.lock"):
+        report = json.loads(link.read_text("utf8"))
+        if (report["step"], report["game_day"], report["status"]) != (step, day, "awaiting_visual_verification"):
+            raise ValueError("No matching completed source task awaiting review")
+        run = Path(report["run"]).resolve(strict=True)
+        run.relative_to((root / "runs").resolve(strict=True))
+        if any(digest(run / (role + ".png")) != report[role + "_sha256"] for role in ("before", "after")):
+            raise ValueError("The recorded before/after screenshots changed")
+        image = image.resolve(strict=True)
+        if not (image.is_relative_to((root / "evidence").resolve()) or image == run / "after.png"):
+            raise ValueError("Review evidence must belong to the shared runtime")
+        from endfield_extra_audit import png
+        proof = {"path": str(image), "sha256": digest(image)}
+        png(proof, root)
+        if image.stat().st_mtime < (run / "before.png").stat().st_mtime:
+            raise ValueError("Observed image predates the task")
+        from endfield_cloud_audit import NATIVE_REVIEW
+        if step in NATIVE_REVIEW:
+            from endfield_mxu_basic import check_native_review
+            check_native_review(root, step, result or {}, day)
+            if any(Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime for shot in result["screens"].values()):
+                raise ValueError("A scope screenshot predates this task")
+            report["result_review"] = result
+        if step == "claim-daily-rewards":
+            from endfield_cloud_audit import validate_activity
+            validate_activity(result)
+            if result.get("evidence_sha256") != proof["sha256"]:
+                raise ValueError("Activity review must refer to the reviewed reward page")
+            report["result_review"] = result
+        if step == "elastic-sell":
+            from endfield_extras import cloud_sell_recovery_proofs, verify_cloud_sell
+            report["recovery_evidence"] = cloud_sell_recovery_proofs(run, root)
+            verify_cloud_sell(result, day, run, root)
+            report["result_review"] = result
+        if "extra" in report:
+            from endfield_extras import OUTCOMES, verify_mxu_effect
+            extra = report["extra"]
+            outcome = (result or {}).get("outcome")
+            if outcome not in OUTCOMES[extra["phase"]]:
+                raise ValueError("Supply a phase-specific result review")
+            if extra["phase"] == "tail":
+                if outcome != "claimed" or result.get("evidence_sha256") != proof["sha256"] or not result.get("received_orders"):
+                    raise ValueError("Review the actual received tail payments and their order references")
+            else:
+                verify_mxu_effect(extra, outcome, result, proof)
+            extra.update(outcome=outcome, result_review=result)
+        report.update(status="visually_verified", observation=note.strip(), verification_evidence=proof)
+        atomic_json(link, report)
+    return report
+
+
+def shared_root():
+    if not os.environ.get("MAA_RUNTIME_ROOT"):
+        raise ValueError("Select the existing MAA_RUNTIME_ROOT before a live cloud operation")
+    root = runtime_root()
+    if not (root / "state").is_dir() or (root / "STOP").exists():
+        raise ValueError("Shared ledger is absent or STOP is present")
+    return root
+
+
+def attempt_file(root, day, step):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", step):
+        raise ValueError("Invalid step ID")
+    return root / "state" / f"endfield-cloud-{day}-{step}.attempt.json"
+
+
+def prior_attempts(root, day, step):
+    # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
+    state = root / "state"
+    own = attempt_file(root, day, step)
+    old = []
+    for p in state.glob(f"endfield*{day}*"):
+        if not p.is_file() or p.name.startswith("endfield-cloud-"):
+            continue
+        if p.name.startswith(("endfield-valley-", "endfield-wuling-")):
+            from endfield_valley_transfer import read_record
+            node = p.name.split(day + "-", 1)[1].split(".", 1)[0]
+            record = read_record(p, node, None)
+            if record["status"] not in {"manual_transferred_pending", "already_transferred_observed", "blocked_observed"}:
+                old.append(p)
+            continue
+        # The original PC daily/success can cover several distinct cloud steps.
+        covered = (p.name.startswith(f"endfield-{day}-daily.") or p.name.startswith(f"endfield-{day}.success.")
+                   or f"-{step}." in p.name)
+        if covered or not p.name.endswith(".json"):
+            old.append(p)
+            continue
+        from endfield_mxu_basic import native_paths, settled_noncombat_attempt
+        # Some v3.3 phases used regional/stock aliases. They still own that
+        # exact business operation. Only release unrelated work when its
+        # existing summary and task IDs prove a terminal successful run.
+        if p in native_paths(root, day, step):
+            old.append(p)
+            continue
+        if settled_noncombat_attempt(root, day, p):
+            continue
+        link = json.loads(p.read_text("utf-8-sig"))
+        if link.get("status") != "verified" or not p.name.startswith("endfield-extras-"):
+            old.append(p)
+        # A settled extra is checked against its exact scope and budget by checked_extra().
+    coordinated = state / f"daily-{day}.json"
+    if coordinated.exists():
+        item = json.loads(coordinated.read_text("utf-8-sig")).get("games", {}).get("endfield", {})
+        if item and item.get("phase", item.get("status")) not in ("pending",):
+            old.append(coordinated)
+    unresolved = []
+    for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
+        if other != own and json.loads(other.read_text("utf8")).get("status") not in ("visually_verified", "observed"):
+            unresolved.append(other)
+    return [*old, *unresolved, *([own] if own.exists() else [])]
+
+
+def shell_exe(src):
+    return src / "install/cloud-shell/maaend-cloud.exe"
+
+
+def window(src, *, optional=False):
+    from maa.toolkit import Toolkit
+    matches = [w for w in Toolkit.find_desktop_windows() if
+               w.class_name == "MaaEnd.CloudShell" and w.window_name == "MaaEnd CloudShell"]
+    if not matches and optional:
+        return None
+    if len(matches) != 1:
+        raise RuntimeError("Open one MaaEnd CloudShell window")
+    hwnd = matches[0].hwnd
+    pid = wintypes.DWORD()
+    ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    from endfield_mxu_close import snapshot_process
+    from gf2_locked import process_session
+    if process_session(pid.value) != process_session(os.getpid()):
+        raise RuntimeError("CloudShell belongs to another Windows session")
+    proc = snapshot_process(pid.value, "maaend-cloud.exe")
+    exe = Path(proc["path"]).resolve()
+    allowed = (shell_exe(src), src / "CloudShell/build-vs/bin/RelWithDebInfo/maaend-cloud.exe")
+    if exe not in allowed:
+        raise RuntimeError("CloudShell does not belong to this source build")
+    return hwnd
+
+
+def controller(src):
+    from maa.controller import Win32Controller
+    from maa.define import MaaWin32InputMethodEnum as Input, MaaWin32ScreencapMethodEnum as Capture
+    ctl = Win32Controller(window(src), Capture.PrintWindow, Input.PostMessage, Input.PostMessage)
+    if not ctl.post_connection().wait().succeeded:
+        raise RuntimeError("CloudWeb connection failed")
+    return ctl
+
+
+def capture(ctl, path):
+    from PIL import Image
+    if not ctl.post_screencap().wait().succeeded:
+        raise RuntimeError("CloudWeb capture failed")
+    frame = ctl.cached_image
+    if frame is None or frame.shape[:2] != (720, 1280):
+        raise ValueError("Expected 1280x720 CloudWeb client area")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(frame[:, :, :3][:, :, ::-1]).save(path)
+    return path
+
+
+def attach_task_evidence(tasker, ctl, run, stack, step):
+    """Capture transient reward and sale screens for the operator to verify."""
+    from maa.context import ContextEventSink
+    from maa.event_sink import NotificationType
+    from PIL import Image
+
+    filename = "sell-nodes.jsonl" if step == "elastic-sell" else "quick-collect-nodes.jsonl"
+    trace = stack.enter_context((run / filename).open("x", encoding="utf8"))
+    prefix = "AutoSell" if step == "elastic-sell" else "DijiangRewardsFastCollect"
+    frames = {"AutoSellScanValleyIVSwitchTabSuccess", "AutoSellScanWulingSwitchTabSuccess",
+              "AutoSellSellGoodsEmpty", "AutoSellFriendsPricesOpenSuccess", "AutoSellFriendsPricesUnExpected",
+              "AutoSellLocalPriceUnExpected", "AutoSellSellPageTotalFits", "AutoSellFriendsPricesExpectedBuyClick",
+              "AutoSellSlideNoRoom", "SceneNoticeRewardsConfirm"}
+
+    if step == "safe-maintenance":
+        frames = {"__ScenePrivateCloudWebStartGame", "__ScenePrivateCloudWebEnterGameSuccess", "ControlNexus",
+                  "DijiangRewardsFastCollectProduction", "DijiangRewardsFastCollectProductionSuccess",
+                  "DijiangRewardsFastCollectClues", "DijiangRewardsFastCollectCluesSuccess",
+                  "DijiangRewardsFastCollectAddItemData", "SceneNoticeRewardsConfirmClick"}
+
+    class TaskEvidence(ContextEventSink):
+        def on_node_recognition(self, context, noti_type, detail):
+            if noti_type != NotificationType.Succeeded or not (detail.name.startswith(prefix) or detail.name in frames):
+                return
+            row = {"at": time.time(), "node": detail.name, "task_id": detail.task_id, "reco_id": detail.reco_id}
+            if detail.name in frames:
+                try:
+                    frame = ctl.cached_image
+                    if frame is not None and frame.shape[:2] == (720, 1280):
+                        path = run / f"{detail.reco_id}-{detail.name}.png"
+                        Image.fromarray(frame[:, :, :3][:, :, ::-1]).save(path)
+                        row["screen"] = path.name
+                except (OSError, RuntimeError, ValueError) as exc:
+                    row["capture_error"] = str(exc)
+            trace.write(json.dumps(row) + "\n")
+            trace.flush()
+
+    sink = TaskEvidence()
+    sink_id = tasker.add_context_sink(sink)
+    if sink_id is None:
+        raise RuntimeError("Could not attach task evidence recorder")
+    stack.callback(tasker.remove_context_sink, sink_id)
+
+
+def cleanup_agent(client, proc):
+    try:
+        client.disconnect()
+    finally:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def checked_extra(root, step, review):
+    from endfield_extras import attempted, preflight_budget
+    if not review:
+        raise ValueError("This scope requires its existing structured --review JSON")
+    plan, _, _ = cloud_extra_request(step, review)
+    attempted(plan, root)
+    history = []
+    for record in cloud_attempts(root, plan["game_day"]):
+        if "extra" in record:
+            if record["status"] not in ("visually_verified", "observed"):
+                raise ValueError("A prior cloud transaction is unresolved")
+            history.append(record["extra"])
+    cost = preflight_budget(plan, review, root, cloud_records=history)
+    return {key: plan[key] for key in ("phase", "region", "unit", "cycle")} | {"review": review, "reserved_cost": cost}
+
+
+def valley_recovery_receipt(root, day, prior):
+    """Resume only the proven empty-animation miss; never replay a region that traded."""
+    from endfield_mxu_basic import digest
+    original = attempt_file(root, day, "elastic-sell")
+    if prior != [original]:
+        raise ValueError("Recovery requires the original attempt and no other unresolved scope")
+    r = json.loads(original.read_text("utf8"))
+    if (r.get("status"), r.get("step"), r.get("game_day"), r.get("controller"), r.get("commit")) != (
+            "awaiting_visual_verification", "elastic-sell", day, "CloudWeb", PINS["endfield"][2]):
+        raise ValueError("Original sell attempt is not terminal and reviewable")
+    directory = Path(r["run"]).resolve(strict=True)
+    directory.relative_to((root / "runs").resolve(strict=True))
+    for key, filename in (("before_sha256", "before.png"), ("after_sha256", "after.png"), ("request_sha256", "request.json")):
+        if digest(directory / filename) != r.get(key):
+            raise ValueError("Original sell evidence changed")
+    trace = directory / "sell-nodes.jsonl"
+    names = [json.loads(line)["node"] for line in trace.read_text("utf8").splitlines()]
+    split = names.index("AutoSellScanWulingMain")
+    before = names[:split]
+    if (not before or before[0] != "AutoSellMain" or before[-2:] != ["AutoSellScanRegionNull", "AutoSellExecuteValleyIVMain"]
+            or any(n not in {"AutoSellMain", "AutoSellScanValleyIVMain", "AutoSellScanValleyIVSwitchTab",
+                             "AutoSellScanValleyIVSwitchTabSuccess", "AutoSellScanValleyIVClearCap",
+                             "AutoSellScanValleyIVTicketCap", "AutoSellScanRegionNull", "AutoSellExecuteValleyIVMain"} for n in before)
+            or "AutoSellScanValleyIVSwitchTabSuccess" not in before or before.count("AutoSellExecuteValleyIVMain") != 1
+            or names[-2:] != ["AutoSellTicketWulingOverflow", "AutoSellFinish"]
+            or "AutoSellFriendsPricesExpectedBuyClick" in names):
+        raise ValueError("Trace does not prove a Valley pre-trade miss followed by a Wuling threshold stop")
+    receipt = directory / "valley-scan-recovery.json"
+    origin = {"original_request_sha256": r["request_sha256"], "original_trace_sha256": digest(trace)}
+    if receipt.exists():
+        # An earlier Valley-only scan proved the native color-count threshold misses
+        # every fully rendered card. Continue only after a terminal, pre-trade failure
+        # of that specific old graph, never after a price or sell action.
+        first = json.loads(receipt.read_text("utf8"))
+        if (first.get("status"), first.get("game_day"), first.get("step"), first.get("recovery")) != (
+                "failed", day, "elastic-sell", origin):
+            raise ValueError("Previous Valley recovery is not the proven pre-trade failure")
+        folder = Path(first["run"]).resolve(strict=True)
+        folder.relative_to((root / "runs").resolve(strict=True))
+        for name in ("request", "before", "after"):
+            if digest(folder / (name + (".json" if name == "request" else ".png"))) != first[name+"_sha256"]:
+                raise ValueError("Valley scan evidence changed")
+        previous = json.loads((folder / "request.json").read_text("utf8"))["pipeline_override"]
+        stages = [json.loads(line)["node"] for line in (folder / "sell-nodes.jsonl").read_text("utf8").splitlines()]
+        if ("AutoSellStockRedistributionItemGreenLineRecognition" in previous or
+            previous.get("AutoSellScanRegionNull") != {"enabled": False} or
+            stages != ["AutoSellMain", "AutoSellScanValleyIVMain", "AutoSellScanValleyIVSwitchTab",
+                       "AutoSellScanValleyIVSwitchTabSuccess", "AutoSellScanValleyIVClearCap", "AutoSellScanValleyIVTicketCap"]):
+            raise ValueError("The failed Valley scan could not be isolated before item execution")
+        origin["previous_scan_sha256"] = digest(receipt)
+        receipt = directory / "valley-card-recognition-recovery.json"
+        if receipt.exists():
+            price = json.loads(receipt.read_text("utf8"))
+            if (price.get("status"), price.get("game_day"), price.get("recovery"), price.get("step")) != (
+                    "failed", day, origin, "elastic-sell"):
+                raise ValueError("Card-recognition run did not stop at a safe pre-trade checkpoint")
+            price_run = Path(price["run"]).resolve(strict=True)
+            price_run.relative_to((root / "runs").resolve(strict=True))
+            for key, name in (("request_sha256","request.json"),("before_sha256","before.png"),("after_sha256","after.png")):
+                if digest(price_run / name) != price[key]:
+                    raise ValueError("Changed price checkpoint evidence")
+            trace = [json.loads(line)["node"] for line in (price_run / "sell-nodes.jsonl").read_text("utf8").splitlines()]
+            if (trace[-3:] != ["AutoSellFriendsPricesOpenSuccess", "AutoSellFriendsPriceRecognition", "AutoSellFriendsPricesExpected"]
+                    or "AutoSellFriendsPricesExpectedGoToConfirm" not in trace or "AutoSellScanValleyIVSave" not in trace
+                    or any(n in trace for n in ("AutoSellFriendsPricesExpectedBuy","AutoSellFriendsPricesExpectedBuyClick",
+                                               "AutoSellSellPageTicketBalance", "AutoSellExecuteWulingMain"))):
+                raise ValueError("Current-friend price miss is not positively isolated before selling")
+            origin["previous_price_sha256"] = digest(receipt)
+            receipt = directory / "valley-current-price-recovery.json"
+            if receipt.exists():
+                raise ValueError("Price checkpoint already attempted")
+    return receipt, origin
+
+
+def reviewed_sale(root, day, prior, fields):
+    """Finish a pre-trade slider skip on the currently reviewed single-item form."""
+    from endfield_extra_audit import within, sha
+    from endfield_extras import cloud_sell_recovery_proofs
+    from endfield_mxu_basic import daily_policy
+    parent = attempt_file(root, day, "elastic-sell")
+    if prior != [parent] or not fields:
+        raise ValueError("Single-form settlement requires the original daily sell attempt")
+    original = json.loads(parent.read_text("utf8"))
+    if original["status"] != "awaiting_visual_verification":
+        raise ValueError("Sell receipt is not reviewable")
+    run = within(original["run"], root / "runs")
+    recoveries = cloud_sell_recovery_proofs(run, root)
+    result = json.loads(Path(recoveries[-1]["path"]).read_text("utf8")) if recoveries else original
+    last = within(result["run"], root / "runs")
+    trace = [json.loads(line)["node"] for line in (last/"sell-nodes.jsonl").read_text("utf8").splitlines()]
+    if (trace[-1:] != ["AutoSellFinish"] or trace.count("AutoSellSlideSkip") != 1
+            or "AutoSellFriendsPricesExpectedBuy" not in trace or "AutoSellFriendsPricesExpectedBuyClick" in trace):
+        raise ValueError("Need an isolated pre-trade skip, with no prior sale")
+    params = daily_policy()["native"]["elastic-sell"]["pipeline_override"]
+    band, item = fields["price_band"], fields["item"]
+    price, stock, balance, cap, quantity = [fields[k] for k in ("unit_price","stock","balance","cap","quantity")]
+    if (fields.get("region") != "valleyiv" or not isinstance(item,str) or not item.strip()
+            or band not in ("moderate","large","massive") or not all(type(v) is int for v in (price,stock,balance,cap,quantity))
+            or price < params["AutoSellExecuteValleyIVMain"]["custom_action_param"][band+"_price"]
+            or stock <= 0 or not 0 <= balance < cap):
+        raise ValueError("Invalid Valley price, stock or wallet")
+    limit = params["AutoSellFriendsPricesExpectedBuySlide"]["attach"]["TargetQuantity"]
+    candidates = [min(stock, limit)] + [(stock*p+50)//100 for p in (90,80,70,60,50,40,30,20,10,5,1)] + [1]
+    expected = next((n for n in candidates if 0 < n <= limit and balance+n*price <= cap), 0)
+    if quantity != expected or quantity <= 0:
+        raise ValueError("Selected quantity does not match the reviewed stock/headroom policy")
+    def exact(roi, value):
+        return {"recognition":"OCR", "roi":roi, "expected":["^"+re.escape(str(value))+"$"], "only_rec":True}
+    button = "AutoSellFriendsPricesExpectedBuyClick"
+    entry = "CloudSellReviewedOnce"
+    overrides = {entry: {"next":[button], "timeout":3000}, button: {"max_hit":1, "next":[], "box_index":0,
+                 "all_of":["YellowConfirmButtonType2", exact([480,182,131,26],item),
+                           exact([1025,239,72,23],price),exact([370,510,78,35],quantity),
+                           exact([963,510,92,32],quantity*price),exact([1102,13,96,34],balance)]}}
+    link = run/"reviewed-form-sale.json"
+    if link.exists():
+        raise ValueError("The supervised form already has a submission record")
+    return link, {"form":fields,"source_request_sha256":sha(last/"request.json")}, entry, overrides
+
+
+def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True):
+    from maa.agent_client import AgentClient
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    ctl = controller(src)
+    manifest = definition(src / "assets/interface.json")
+    region = next(r for r in manifest["resource"] if r["name"] == "官服")
+    res = Resource()
+    for folder in region["path"] + profile["attach_resource_path"]:
+        if not res.post_bundle(src / "assets" / folder).wait().succeeded:
+            raise RuntimeError("CloudWeb resource load failed: " + folder)
+    if use_agents:
+        env = dict(os.environ, PI_VERSION=PINS["endfield"][1], PI_CONTROLLER=json.dumps(profile),
+                   PI_RESOURCE=json.dumps(region, ensure_ascii=False), PI_CLIENT_LANGUAGE="zh_cn",
+                   PI_USER_DATA_DIR=str(root / "cache/endfield-cloud"),
+                   MAAFW_BINARY_PATH=str(src / "deps/bin"))
+        env["PATH"] = str(src / "deps/bin") + os.pathsep + env.get("PATH", "")
+        for agent in manifest["agent"]:
+            client = AgentClient()
+            if not client.bind(res) or not client.set_timeout(10000):
+                raise RuntimeError("Could not bind the upstream agent")
+            binary = src / "install" / (agent["child_exec"] + ".exe")
+            log = stack.enter_context((run / (binary.stem + ".log")).open("wb"))
+            proc = subprocess.Popen([str(binary), *agent.get("child_args", []), client.identifier],
+                                    cwd=src / "install", env=env, stdout=log, stderr=log)
+            stack.callback(cleanup_agent, client, proc)
+            if not client.connect():
+                raise RuntimeError("Source agent failed to connect: " + binary.name)
+    tasker = Tasker()
+    if not tasker.bind(res, ctl) or not tasker.inited:
+        raise RuntimeError("CloudWeb tasker binding failed")
+    return ctl, res, tasker
+
+
+INSPECTION_ENTRIES = {
+    "world": "SceneAnyEnterWorld",
+    "friends": "SceneEnterMenuFriendsList",
+    "outskirts": "EnvironmentMonitoringGoToOutskirtsMonitoringTerminal",
+    "marker-stone": "EnvironmentMonitoringGoToMarkerStoneMonitoringTerminal",
+}
+
+
+def free_cloud_start(src):
+    """Let the official start-button node run only alongside a positive free balance or an active pass."""
+    login = definition(src / "assets/resource_cloud_web/pipeline/SceneManager/SceneCloudWebLogin.json")
+    node = "__ScenePrivateCloudWebStartGame"
+    button = login[node]
+    portal = "__ScenePrivateCloudWebLogin"
+    saving = "CloudPreviousSessionSaving"
+    return {
+        node: {"recognition":"And","all_of":[
+            {k:button[k] for k in ("recognition","roi","expected")},
+            {"recognition":"OCR","roi":[775,346,415,207],
+             "expected":["正在使用畅玩卡", r"免费时长\s*[1-9]\d*\s*分钟"]}], "box_index":0},
+        # The service explicitly says the last session is saving and to retry
+        # later. Only acknowledge that exact notice, then recheck the portal.
+        portal: {"any_of":[saving,*login[portal]["any_of"]],
+                 "next":["[JumpBack]"+saving,*login[portal]["next"]]},
+        saving: {"recognition":"And","all_of":[
+            {"recognition":"OCR","roi":[475,310,330,77],"expected":["上次游戏的数据.*处理中"]},
+            {"recognition":"OCR","roi":[490,391,292,52],"expected":["^知道了$"]}],
+            "box_index":1,"action":"Click","post_delay":15000,"max_hit":2},
+    }
+
+
+def inspect_page(root, src, page, review=None):
+    """Use a navigation entry ending at the requested page, without invoking its daily task."""
+    from endfield_mxu_basic import match_review
+    run = root / "runs" / ("endfield-cloud-view-" + uuid.uuid4().hex)
+    run.mkdir(parents=True)
+    with ExitStack() as stack:
+        ctl, res, tasker = bind_source_tasker(src,root,run,catalog("endfield")["controller"],stack)
+        before = capture(ctl, run / "before.png")
+        if review is not None:
+            match_review(before, review)
+        entry = INSPECTION_ENTRIES[page]
+        if entry not in res.node_list:
+            raise ValueError("Missing source navigation entry: " + entry)
+        overrides = free_cloud_start(src)
+        if page == "world":
+            # Opening a session may handle the portal/title/loading flow. Do not
+            # use the generic exit-battle/skip-story branches on an existing game.
+            overrides[entry] = {"next":["__ScenePrivateAnyEnterWorldSuccess",
+                "[JumpBack]__ScenePrivateCloudWebLogin","[JumpBack]__ScenePrivateLogin",
+                "[JumpBack]__ScenePrivateLoginMonthlyPassConfirm","[JumpBack]SceneWaitLoadingExit",
+                "[JumpBack]__ScenePrivateWhiteScreen1"]}
+        job = tasker.post_task(entry, overrides)
+        try:
+            deadline = time.monotonic() + 180
+            while not job.done:
+                if (root / "STOP").exists() or time.monotonic() > deadline:
+                    raise RuntimeError("Source navigation stopped or timed out")
+                time.sleep(.2)
+        finally:
+            if not job.done:
+                tasker.post_stop().wait()
+        screen = capture(ctl, run / "after.png")
+        return {"status":"page_reached" if job.succeeded else "failed","entry":entry,
+                "screen":str(screen),"daily_task_submitted":False}
+
+
+def run_task(root, src, step, review, transaction=None, *, recover_valley=False, finish_form=False):
+    from endfield_mxu_basic import digest, match_review
+    index = catalog("endfield")
+    entry, overrides = request(step, index, transaction)
+    extra = checked_extra(root, step, transaction) if cloud_extra(step) else None
+    if extra:
+        if transaction.get("outcome") or digest(review) != transaction["evidence"]["sha256"]:
+            raise ValueError("Use the current pre-submission review and matching screen")
+    today = game_day()
+    prior = prior_attempts(root, today, step)
+    receipt = attempt_file(root, today, step)
+    recovery = None
+    if finish_form:
+        if step != "elastic-sell" or recover_valley:
+            raise ValueError("Choose one sell continuation")
+        receipt, recovery, entry, overrides = reviewed_sale(root,today,prior,transaction)
+    elif recover_valley:
+        if step != "elastic-sell":
+            raise ValueError("Recovery only applies to elastic-sell")
+        receipt, recovery = valley_recovery_receipt(root, today, prior)
+        overrides["AutoSellMain"] = {"next": ["[JumpBack]AutoSellScanValleyIVMain",
+                                              "[JumpBack]AutoSellExecuteValleyIVMain", "AutoSellFinish"]}
+    elif prior:
+        raise ValueError("Existing same-day attempt requires review: " + ", ".join(p.name for p in prior))
+    run = root / "runs" / ("endfield-cloud-" + uuid.uuid4().hex)
+    run.mkdir(parents=True)
+    with ExitStack() as stack:
+        ctl, res, tasker = bind_source_tasker(src,root,run,index["controller"],stack,
+                                            use_agents=step != "recover-activity-rewards")
+        overrides.update(free_cloud_start(src))
+        # Source-only overrides must resolve against the combined CN and CloudWeb resources.
+        unknown = set(overrides) - set(res.node_list) - {"CloudClaimOneReviewedDaily", "CloudSellSingleStock", "CloudSellReviewedOnce", "CloudPreviousSessionSaving",
+                                           "CloudSellCapReadyValleyIV", "CloudSellCapReadyWuling"}
+        if extra:
+            unknown = {name for name in unknown if not name.startswith("Dot")}
+        if unknown:
+            raise ValueError("Pipeline nodes absent in this source: " + ", ".join(sorted(unknown)))
+        if step in {"elastic-sell", "safe-maintenance"}:
+            attach_task_evidence(tasker, ctl, run, stack, step)
+        before = capture(ctl, run / "before.png")
+        match_review(before, review)
+        if shared_root() != root or game_day() != today or prior_attempts(root, today, step) != prior:
+            raise RuntimeError("Daily ledger or game day changed before submit")
+        report = {"game_day": today, "step": step, "entry": entry, "controller": "CloudWeb",
+                  "commit": PINS["endfield"][2], "run": str(run), "before_sha256": digest(before),
+                  "status": "submitting"}
+        if recovery:
+            report["recovery"] = recovery
+        if extra:
+            report["extra"] = extra
+        atomic_json(run / "request.json", {"step": step, "game_day": today, "controller": "CloudWeb",
+                    "commit": report["commit"], "entry": entry, "pipeline_override": overrides})
+        report["request_sha256"] = digest(run / "request.json")
+        with receipt.open("x", encoding="utf8") as f:
+            json.dump(report, f)
+        try:
+            job = tasker.post_task(entry, overrides)
+            deadline = time.monotonic() + (20 if step == "recover-activity-rewards" else 900)
+            while not job.done:
+                if (root / "STOP").exists() or time.monotonic() >= deadline or game_day() != today:
+                    raise RuntimeError("Stopped or timed out after submission")
+                time.sleep(.2)
+            report["after_sha256"] = digest(capture(ctl, run / "after.png"))
+            report["status"] = "awaiting_visual_verification" if job.succeeded else "failed"
+        except BaseException:
+            report["status"] = "unknown"
+            tasker.post_stop().wait()
+            raise
+        finally:
+            atomic_json(receipt, report)
+    return report
+
+
+def observe_extra(root, step, review):
+    from endfield_extras import NO_ACTION, OUTCOMES
+    with exclusive_lock(root / "state/pipeline.lock"):
+        today = game_day()
+        if prior_attempts(root, today, step):
+            raise ValueError("Read existing same-day attempts before observing")
+        extra = checked_extra(root, step, review)
+        outcome = review.get("outcome")
+        if outcome not in NO_ACTION or outcome not in OUTCOMES[extra["phase"]]:
+            raise ValueError("This observation must describe a phase-specific no-action result")
+        extra["outcome"] = outcome
+        report = {"step": step, "game_day": today, "controller": "CloudWeb", "status": "observed",
+                  "extra": extra, "verification_evidence": review["evidence"]}
+        with attempt_file(root, today, step).open("x", encoding="utf8") as f:
+            json.dump(report, f, ensure_ascii=False)
+    return report
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe"))
+    p.add_argument("--step", default="recover-activity-rewards")
+    p.add_argument("--home-evidence", type=Path)
+    p.add_argument("--review", type=Path)
+    p.add_argument("--observation")
+    p.add_argument("--page", choices=INSPECTION_ENTRIES)
+    p.add_argument("--enter-game", action="store_true")
+    p.add_argument("--workflow-output", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--partial-close-reason")
+    p.add_argument("--finish-reviewed-sell", action="store_true")
+    p.add_argument("--recover-valley-scan", action="store_true")
+    p.add_argument("--execute", action="store_true")
+    a = p.parse_args(argv)
+    def output(value):
+        if a.workflow_output:
+            print("MAA_WORKFLOW_RESULT=" + json.dumps(value, ensure_ascii=False), flush=True)
+        else:
+            print(json.dumps(value, ensure_ascii=False, indent=2))
+    try:
+        src = checkout("endfield")
+        transaction = definition(a.review) if a.review else None
+        if a.action == "audit":
+            from endfield_cloud_audit import audit
+            report = audit(runtime_root(), game_day())
+        elif a.action == "status":
+            report = status(runtime_root(), game_day())
+        elif a.action == "observe":
+            report = observe_extra(shared_root(), a.step, transaction)
+        elif a.action == "verify":
+            report = verify_visual(shared_root(), a.step, a.home_evidence, a.observation, transaction)
+        elif a.action in ("describe", "plan"):
+            index = catalog("endfield")
+            if a.action == "describe":
+                report = description(a.step, index)
+            else:
+                from workflow import load_workflows
+                steps = load_workflows(config_path("daily-workflows.json"), "endfield")["games"]["endfield"]["steps"]
+                report = {"controller": index["controller"], "phases": [description(s["id"], index) for s in steps]}
+        else:
+            if not a.execute:
+                raise ValueError("Live cloud operations require --execute")
+            verify("endfield")
+            root = shared_root()
+            require_execution("endfield", cloud_launch=a.action == "launch")
+            from workflow import observe_handoff
+            with exclusive_lock(root / "state/workflow-serial.lock"), exclusive_lock(root / "state/pipeline.lock"):
+                handoff = observe_handoff("endfield")
+                if handoff["status"] != "clear":
+                    raise RuntimeError("Game handoff is " + handoff["status"] + ": " + (handoff.get("reason") or str(handoff.get("conflicts", []))))
+                os.environ["MAAFW_BINARY_PATH"] = str(src / "deps/bin")
+                from maa.toolkit import Toolkit
+                Toolkit.init_option(str(root / "cache/endfield-cloud"))
+                if a.action == "launch":
+                    existing = window(src, optional=True)
+                    if existing:
+                        report = {"status": "reused_cloud_window"}
+                    else:
+                        exe = shell_exe(src)
+                        proc = subprocess.Popen([str(exe), "--user-data-dir", str(root / "cache/endfield-cloud/WebView2")],
+                                                cwd=src / "install")
+                        report = {"status": "window_requested", "pid": proc.pid}
+                    if a.enter_game:
+                        deadline = time.monotonic() + 30
+                        while not window(src, optional=True):
+                            if time.monotonic() >= deadline or (root / "STOP").exists():
+                                raise RuntimeError("CloudShell did not become ready for game entry")
+                            time.sleep(.2)
+                        report.update(inspect_page(root,src,"world"))
+                elif a.action == "inspect":
+                    if not a.page or not a.home_evidence:
+                        raise ValueError("Supply the target page and a current reviewed CloudWeb frame")
+                    report = inspect_page(root, src, a.page, a.home_evidence)
+                elif a.action == "close":
+                    from endfield_cloud_audit import audit
+                    complete = audit(root, game_day())["verified_complete"]
+                    if not a.home_evidence or (not complete and not a.partial_close_reason):
+                        raise ValueError("Review the idle cloud screen; partial closure needs a reason")
+                    from endfield_mxu_basic import match_review
+                    hwnd = window(src)
+                    path = root / "evidence" / ("endfield-cloud-close-" + uuid.uuid4().hex + ".png")
+                    match_review(capture(controller(src), path), a.home_evidence)
+                    if window(src) != hwnd or not ctypes.windll.user32.PostMessageW(wintypes.HWND(hwnd), 0x10, 0, 0):
+                        raise RuntimeError("Could not request close for the reviewed CloudShell")
+                    deadline = time.monotonic() + 10
+                    while ctypes.windll.user32.IsWindow(wintypes.HWND(hwnd)):
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("CloudShell close unconfirmed")
+                        time.sleep(.2)
+                    report = {"status": "cloud_window_closed", "reason": a.partial_close_reason,
+                              "evidence": str(path), "verified_complete": complete}
+                else:
+                    if a.action == "capture":
+                        path = root / "evidence" / ("endfield-cloud-" + uuid.uuid4().hex + ".png")
+                        report = {"capture": str(capture(controller(src), path))}
+                    elif a.home_evidence is None:
+                        raise ValueError("Review a current cloud screenshot and supply --home-evidence")
+                    else:
+                        report = run_task(root, src, a.step, a.home_evidence, transaction, recover_valley=a.recover_valley_scan, finish_form=a.finish_reviewed_sell)
+        output(report)
+        return 2 if (a.action == "audit" and not report["verified_complete"]) or report.get("status") in ("failed", "unknown") else 0
+    except (OSError, RuntimeError, ValueError, ImportError, KeyError, subprocess.SubprocessError) as exc:
+        output({"status": "blocked", "reason": str(exc)})
+        return 2
+
+
+def cloud_attempts(root, day):
+    files = sorted((root / "state").glob(f"endfield-cloud-{day}-*.attempt.json"))
+    return [json.loads(p.read_text("utf-8-sig")) for p in files]
+
+
+def status(root, day):
+    from endfield_cloud_audit import audit
+    return {**audit(root, day), "attempts": cloud_attempts(root, day)}
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

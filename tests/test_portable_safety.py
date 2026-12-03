@@ -26,6 +26,16 @@ class PortableSafetyTests(unittest.TestCase):
  def test_explicit_activation_accepted(self):
   self.local({'execution':{'gf2':{'enabled':True,'not_before_game_day':'2000-01-01'}}})
   with patch.object(paths,'PROJECT',self.root):paths.require_execution('gf2')
+ def test_private_cloud_launch_does_not_enable_daily_actions(self):
+  data=self.root/"runtime"
+  data.mkdir()
+  self.local({"execution":{"endfield":{"enabled":False,"not_before_game_day":"2000-01-01",
+              "cloud_launch":{"enabled":True,"runtime_root":str(data)}}}})
+  with patch.dict("os.environ",MAA_CONFIG_DIR=str(self.root/"config.local"),MAA_RUNTIME_ROOT=str(data)):
+   paths.require_execution("endfield",cloud_launch=True)
+   with self.assertRaises(RuntimeError): paths.require_execution("endfield")
+  with patch.dict("os.environ",MAA_CONFIG_DIR=str(self.root/"config.local"),MAA_RUNTIME_ROOT=str(self.root)):
+   with self.assertRaises(RuntimeError): paths.require_execution("endfield",cloud_launch=True)
  def test_gf2_new_version_stops_before_sdk(self):
   (self.root/'interface.json').write_text('{"version":"v2.8.6"}')
   for mod in (gf2_safe,gf2_supplemental,gf2_breakthrough):
@@ -63,14 +73,15 @@ class PortableSafetyTests(unittest.TestCase):
   self.assertFalse(check_repository.inspect([p],self.root)['ok'])
 
  def test_relative_installation_resolves_from_project(self):
-  self.local({'installations':{'gf2':'tools/gf2/pinned'}})
+  self.local({'source_root':'tools/upstream'})
   with patch.object(paths,'PROJECT',self.root):
-   self.assertEqual(paths.install_path('gf2'),(self.root/'tools/gf2/pinned').resolve())
+   self.assertEqual(paths.install_path('gf2'),(self.root/'tools/upstream/MaaGF2Exilium/install').resolve())
  def test_relative_game_path_resolves_from_project(self):
   self.local({'paths':{'gf2_game':'clients/game.exe'}})
   with patch.object(paths,'PROJECT',self.root):
    self.assertEqual(paths.configured_path('gf2_game'),(self.root/'clients/game.exe').resolve())
  def test_runner_snapshot_normalizes_paths(self):
+  self.local({})
   p=self.root/'config.json';p.write_text(json.dumps({'maa_dir':'tools/maa','adb_path':'emulator/adb.exe','mumu_cli':'emulator/cli.exe'}))
   with patch.object(paths,'PROJECT',self.root):
    c=runner.load_config(p)

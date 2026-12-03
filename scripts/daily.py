@@ -7,12 +7,12 @@ import json
 import os
 from pathlib import Path
 
-from project_paths import local_config_dir, runtime_root
+from project_paths import config_path, local_config_dir, runtime_root
 
 ROUTES = {
     "arknights": ("mumu", "prepare_game.py", "runner.py", "ark_operations_v2.py"),
-    "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py"),
-    "endfield": ("pc", "endfield_mxu_basic.py", "endfield_extras.py", "endfield_mxu_close.py"),
+    "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py", "gf2_source.py"),
+    "endfield": ("cloud", "workflow.py", "endfield_cloud.py"),
 }
 TZ = dt.timezone(dt.timedelta(hours=8))
 
@@ -23,18 +23,20 @@ def plan(game=None):
         return azur_plan()
     from policy_integrity import read_policy
     from endfield_extras import policy
+    from workflow import load_workflows
+    cloud_steps = load_workflows(config_path("daily-workflows.json"), "endfield")["games"]["endfield"]["steps"]
     native = read_policy("endfield-mxu-daily.json")
     extra = policy()
     return {
         "order": list(ROUTES),
-        "handoff":native["handoff"],
-        "endfield_daily": {"phases":native["daily_order"], "activity_goal":native["activity_goal"],
+        "handoff":"MuMu Arknights -> MuMu GF2 -> MaaEnd CloudWeb",
+        "endfield_daily": {"phases":[step["id"] for step in cloud_steps], "source_plan":"python scripts/endfield_cloud.py plan", "activity_goal":native["activity_goal"],
             "claimed_tiers":native["claimed_tiers"], "monitoring_terminals":native["native"]["environment-monitoring"]["terminals"],
             "credit_targets":list(extra["credit_items"]), "valley_gifts":list(extra["gifts"]),
             "gift_discount_label":extra["limits"]["gift_discount_label"],
             "gift_purchase_quantity":extra["limits"]["gift_purchase_quantity"]},
         "routes": {
-            game: {"transport": route, "entries": [f"scripts/{name}" for name in entries]}
+            game: {"transport": route, "source_entry": f"python scripts/maa_source.py list --game {game}", "entries": [f"scripts/{name}" for name in entries]}
             for game, (route, *entries) in ROUTES.items()
         },
         "exploration": {"azur": {"transport": "cloud", "entry": "scripts/azur_kibo.py",
@@ -66,6 +68,10 @@ def workflow_status(game, now):
     selected = [game] if game else list(ROUTES)
     games = {}
     for key in selected:
+        if key == "endfield":
+            from endfield_cloud import status
+            games[key] = status(root, day)
+            continue
         if key == "gf2":
             try:
                 games[key] = gf2_verdict(now)

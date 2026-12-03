@@ -6,8 +6,8 @@ MAA-llm 是脚本、操作技能、策略和回归测试的维护源；**运行�
 
 在仓库根运行：
 
-- python scripts/daily.py plan：只读预览，按明日方舟（MuMu）→ 少女前线 2（MuMu）→ 终末地（显式 PC 审核路径）列出入口。
-- python scripts/daily.py status：汇总本地账本；可加 --game arknights|gf2|endfield。方舟和终末地仍保留原审计口径；少前 2 使用新的 MuMu 验收，不采用旧 PC 回执。
+- python scripts/daily.py plan：只读预览，按明日方舟（MuMu）→ 少女前线 2（MuMu）→ 终末地（MaaEnd 源码 CloudWeb）列出入口。
+- python scripts/daily.py status：汇总本地账本；可加 --game arknights|gf2|endfield。方舟保留原审计口径，终末地显示共享账本中的云端逐项回执；少前 2 使用新的 MuMu 验收，不采用旧 PC 回执。
 - python scripts/daily.py verify-gf2：退出码 0 且 verified_complete=true 才代表完整。退出码 2 时看 blocked_items、next_review 和 unresolved_attempts。日活至少 80，20/40/60/80 四档全部实机已领；其他要求独立核对。在途、未解锁或本日没有可执行条件只能凭证据记为不适用，不能记为已领取。视为已满也不等于已关闭。
 - python scripts/daily.py init：默认只预览；加 --execute 只是复制缺失的示例配置，绝不覆盖现有配置，不创建游戏账本、不启动游戏。
 

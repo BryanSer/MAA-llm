@@ -359,12 +359,12 @@ def previous(plan, root=ROOT):
         records.append(validate_record(p, root, plan["game_day"]))
     return records
 
-def preflight_budget(plan, review, root=ROOT):
+def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
     if (plan["phase"] == "gifts" and review.get("outcome") not in NO_ACTION
             and gift_discount(review.get("discount")) != 80):
         raise ValueError("Only exact -80% Valley gifts may be purchased")
     cost = validate_review(plan, review, root)
-    records = previous(plan, root)
+    records = [*previous(plan, root), *cloud_records]
     if plan["phase"] == "delivery" and not any(r["phase"]=="tail" and r["region"]==plan["region"] for r in records):
         raise ValueError("Inspect/claim this region transferred tail payments before new packing")
     if plan["phase"].startswith("credit-"):
@@ -441,6 +441,203 @@ def mxu_extra_plan(phase, region, unit, cycle, instance, review):
         patches[-1]["CreditShoppingBuyConfirm"]["recognition"]["param"]["all_of"].append("DotCreditProduct")
         task["pipeline_override"] = json.dumps(patches,ensure_ascii=False)
     return plan
+
+def cloud_sell_overrides():
+    """Port the established sell policy to the pinned CloudWeb quantity/total pipeline."""
+    from endfield_mxu_basic import daily_policy
+    from maa_source import checkout, definition
+
+    rules = copy.deepcopy(daily_policy()["native"]["elastic-sell"]["pipeline_override"])
+    # A CloudWeb tab animates before the item labels are legible. Upstream's
+    # unconditional empty fallback wins immediately and discards genuine holdings.
+    # Let the native recognizer retry until it sees the list or times out.
+    rules["AutoSellScanRegionNull"] = {"enabled": False}
+    # CloudWeb preserves a 2-pixel green core on a full card (~274-278 pixels);
+    # clipped neighboring slivers in the failed recognition had at most 110.
+    rules["AutoSellStockRedistributionItemGreenLineRecognition"] = {"count": 230}
+    # The yellow current-ship badge is split by compression under the original
+    # narrow tolerance. Keep the name column, excluding colorful player portraits.
+    rules["AutoSellFriendsPriceCurrentAreaRecognition"] = {
+        "roi": [530, 230, 240, 355], "lower": [235, 205, 0], "upper": [255, 255, 70]}
+
+    # The HUD can match the cap OCR box while its animated digits still read zero.
+    # Only a positive, cached cap may lead to inventory scanning and later selling.
+    for region in ("ValleyIV", "Wuling"):
+        prefix = "AutoSellScan" + region
+        ready_cap = "CloudSellCapReady" + region
+        rules[prefix + "SwitchTabSuccess"] = {"next": [prefix + "ClearCap"]}
+        rules[prefix + "ClearCap"] = {"next": [prefix + "TicketCap"]}
+        rules[prefix + "TicketCap"] = {"next": [ready_cap, prefix + "TicketCap"], "max_hit": 8, "post_delay": 200}
+        rules[ready_cap] = {"recognition":"Custom","custom_recognition":"ItemQuantitySatisfied",
+            "custom_recognition_param":{"expression":"{scratch_autosell_ticket_cap}>0"},
+            "next":[prefix + "Save"]}
+    limit = rules.pop("AutoSellFriendsPricesExpectedBuySlide")["attach"]["TargetQuantity"]
+    layout = checkout("endfield") / "assets/resource/pipeline/AutoSell/SlideQuantity.json"
+    nodes = definition(layout)
+    stock, price = "{scratch_autosell_stock}", "{scratch_autosell_price}"
+    balance, cap = "{scratch_autosell_ticket_balance}", "{scratch_autosell_ticket_cap}"
+    total = "{scratch_autosell_total}"
+    room = f"({cap} - {balance})"
+    ready = f"{price}>0 && {balance}>=0 && {cap}>{balance}"
+    check_total = ["AutoSellSellPageTotal", "AutoSellSlideSkip"]
+    levels = nodes["AutoSellSellPageStock"]["next"]
+    # Prefer the old per-item target, clamped to inventory. Keep upstream headroom
+    # bands for remaining balances that cannot accommodate that many items.
+    rules["AutoSellSellPageStock"] = {"next": ["CloudSellSingleStock", *levels]}
+    rules["CloudSellSingleStock"] = {
+        "recognition": "Custom", "custom_recognition": "ItemQuantitySatisfied",
+        "custom_recognition_param": {"expression": f"{stock}==1 && {ready} && {price}<={room}"},
+        "next": check_total,
+    }
+    fixed = copy.deepcopy(nodes["AutoSellSlideOne"]["action"])
+    fixed["param"]["custom_action_param"].update(TargetQuantity=limit, TargetQuantityType="Value")
+    rules["AutoSellSlideP100"] = {
+        "custom_recognition_param": {"expression": f"{stock}>1 && {ready} && "
+            f"(({stock}<{limit} && {stock}*{price}<={room}) || ({stock}>={limit} && {limit}*{price}<={room}))"},
+        "action": fixed, "attach": {"TargetQuantity": limit}, "next": check_total,
+    }
+    for name in levels:
+        if name.startswith("AutoSellSlideP") and name != "AutoSellSlideP100":
+            percent = nodes[name]["attach"]["TargetQuantity"]
+            expr = nodes[name]["custom_recognition_param"]["expression"].replace(f"{cap}-{balance}", f"{cap} - {balance}")
+            rules[name] = {"custom_recognition_param": {"expression":
+                f"({expr}) && {balance}>=0 && (({stock}*{percent}+50)/100)<={limit}"}, "next": check_total}
+    rules["AutoSellSlideOne"] = {"next": check_total}
+    # Stock of one normally bypasses both the ticket and total checks in v3.4.
+    rules["AutoSellFriendsPricesExpectedBuyDirect"] = {"next": ["AutoSellSellPageTicketBalance", "AutoSellSlideSkip"]}
+    rules["AutoSellSellPageTotal"] = {"next": ["AutoSellSellPageTotalFits", "AutoSellSlideSkip"]}
+    rules["AutoSellSellPageTotalFits"] = {"custom_recognition_param": {"expression":
+        f"{ready} && {stock}>0 && {total}>0 && {total}<={price}*{limit} && "
+        f"{total}<={price}*{stock} && {balance}+{total}<={cap}"}}
+    return rules
+
+
+def cloud_sell_recovery_proofs(run, root):
+    """Bind region-only continuations to the first request without replacing original receipts."""
+    from endfield_extra_audit import sha, within
+    traces = []
+    files = [run / "valley-scan-recovery.json", run / "valley-card-recognition-recovery.json",
+             run / "valley-current-price-recovery.json"]
+    for link in files:
+        if not link.exists():
+            continue
+        child = read(link)
+        child_run = within(child["run"], root / "runs")
+        origin = child["recovery"]
+        if (child.get("step") != "elastic-sell" or child.get("controller") != "CloudWeb"
+            or origin["original_request_sha256"] != sha(run / "request.json")
+            or origin["original_trace_sha256"] != sha(run / "sell-nodes.jsonl")
+            or (link in files[1:] and origin.get("previous_scan_sha256") != sha(files[0]))
+            or (link == files[2] and origin.get("previous_price_sha256") != sha(files[1]))):
+            raise ValueError("Valley recovery has no matching original sell run")
+        for key, name in (("request_sha256","request.json"), ("before_sha256","before.png"), ("after_sha256","after.png")):
+            if sha(child_run / name) != child.get(key):
+                raise ValueError("Valley recovery evidence changed")
+        traces.append({"path": str(link), "sha256": sha(link), "status": child["status"]})
+    if traces and traces[-1]["status"] != "awaiting_visual_verification":
+        raise ValueError("The latest Valley recovery is not ready for visual verification")
+    form_link = run / "reviewed-form-sale.json"
+    if form_link.is_file():
+        form = read(form_link)
+        previous = read(Path(traces[-1]["path"])) if traces else read(run / "request.json")
+        last_request = previous.get("request_sha256") or sha(run / "request.json")
+        if (form["status"] != "awaiting_visual_verification" or form["entry"] != "CloudSellReviewedOnce"
+                or form["recovery"]["source_request_sha256"] != last_request):
+            raise ValueError("The supervised sale has no matching terminal source receipt")
+        form_run = within(form["run"], root / "runs")
+        for key, name in (("request_sha256","request.json"),("before_sha256","before.png"),("after_sha256","after.png")):
+            if sha(form_run / name) != form[key]:
+                raise ValueError("Single-form sale evidence changed")
+        traces.append({"path": str(form_link), "sha256": sha(form_link), "status": form["status"]})
+    return traces
+
+
+def verify_cloud_sell(result, day, run, root):
+    from endfield_extra_audit import png
+    if not isinstance(result, dict) or (result.get("game_day"), result.get("phase"),
+            result.get("controller")) != (day, "elastic-sell", "CloudWeb"):
+        raise ValueError("Provide the same-day CloudWeb sell result for both regions")
+    screens = result["screens"]
+    for shot in result.get("supporting_evidence", {}).values():
+        png(shot, root)
+    form_link = run / "reviewed-form-sale.json"
+    if form_link.is_file():
+        submitted = read(form_link)["recovery"]["form"]
+        fields = result["facts"][submitted["region"]]
+        sale = {k: submitted[k] for k in ("item", "quantity", "unit_price", "price_band")}
+        if (fields.get("sales") != [sale] or fields.get("balance_before") != submitted["balance"]
+                or fields.get("stock_before") != submitted["stock"]
+                or fields.get("stock_after") != submitted["stock"] - submitted["quantity"]):
+            raise ValueError("Stock and result review must reconcile with the submitted confirmation form")
+    if screens["valleyiv"]["sha256"] == screens["wuling"]["sha256"]:
+        raise ValueError("Distinct Valley and Wuling screens required")
+    for region in ("valleyiv", "wuling"):
+        shot = screens[region]
+        png(shot, root)
+        if Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime:
+            raise ValueError("Region evidence predates this sell task")
+        row = result["facts"][region]
+        numbers = [row.get(k) for k in ("balance_before", "balance_after", "quantity")]
+        if any(type(v) is not int or v < 0 for v in numbers):
+            raise ValueError("Review regional balances and actual sold quantity")
+        before, after, quantity = numbers
+        if row.get("outcome") == "traded":
+            if quantity <= 0 or after <= before:
+                raise ValueError("Sold goods must increase the regional ticket balance")
+            from endfield_mxu_basic import daily_policy
+            rules = daily_policy()["native"]["elastic-sell"]["pipeline_override"]
+            params = rules["AutoSellExecute" + ("ValleyIV" if region == "valleyiv" else "Wuling") + "Main"]["custom_action_param"]
+            limit = rules["AutoSellFriendsPricesExpectedBuySlide"]["attach"]["TargetQuantity"]
+            sales = row.get("sales")
+            if not isinstance(sales, list) or not sales:
+                raise ValueError("List the actual item quantities and prices sold")
+            proceeds = units = 0
+            for sale in sales:
+                count, price, band = (sale.get(k) for k in ("quantity", "unit_price", "price_band"))
+                if (not sale.get("item") or type(count) is not int or not 0 < count <= limit
+                        or band not in ("moderate", "large", "massive") or type(price) is not int
+                        or price < params[band + "_price"]):
+                    raise ValueError("Sold item, quantity or price does not match the reviewed policy")
+                units += count
+                proceeds += count * price
+            if quantity != units or after - before != proceeds:
+                raise ValueError("Regional quantity or sale proceeds do not reconcile")
+        elif row.get("outcome") not in ("at_threshold", "no_eligible_goods", "quota_used") or quantity or after != before or row.get("sales"):
+            raise ValueError("No-sale outcomes require zero sales and unchanged balance")
+
+
+def cloud_extra(step):
+    """Resolve a fixed workflow step to its independently reviewed transaction scope."""
+    if step in ("credit-claim", "credit-review"):
+        return step, None, None, 0
+    if step.startswith("credit-"):
+        _, unit, cycle = step.split("-")
+        if unit == "refresh":
+            return "credit-refresh", None, None, int(cycle)
+        return "credit-buy", None, unit, int(cycle)
+    if step.startswith("gift-"):
+        return "gifts", "valleyiv", step.removeprefix("gift-"), 0
+    if step.startswith("tail-"):
+        return "tail", step.removeprefix("tail-"), None, 0
+    if step.startswith("recycle-"):
+        return "recycle", step.removeprefix("recycle-"), None, 0
+    return None
+
+
+def cloud_extra_request(step, review):
+    phase, region, unit, cycle = cloud_extra(step)
+    args = (phase, region, unit, cycle, None, review)
+    plan = make_plan(*args) if phase == "tail" else mxu_extra_plan(*args)
+    if not plan["tasks"]:
+        return plan, None, {}
+    task = plan["tasks"][0]
+    # The base contains PC hotkeys. CloudWeb supplies its own controller bindings.
+    parts = json.loads(task["pipeline_override"])[len(policy()["base"]):]
+    overrides = {}
+    for part in parts:
+        overrides.update(part)
+    return plan, task["entry"], overrides
+
 
 def checked_manifest():
     manifest = local_versions()
