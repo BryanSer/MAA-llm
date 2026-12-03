@@ -279,6 +279,27 @@ class Atlas:
         self.descriptors = np.frombuffer(
             data, "<f4", count * 128, 20 + count * 8
         ).reshape(count, 128)
+        self._index()
+
+    @classmethod
+    def from_overview(cls, image, map_id, atlas_size):
+        """Build the same pixel-space matcher for a community map without an AZMF file."""
+        import cv2
+        import numpy as np
+
+        obj = cls.__new__(cls)
+        obj.map = {"Id": map_id}
+        keys, obj.descriptors = cv2.SIFT_create(30000, contrastThreshold=0.012).detectAndCompute(
+            np.asarray(image.convert("L")), None)
+        if obj.descriptors is None:
+            raise ValueError("No features on the home map")
+        scale = atlas_size / image.width
+        obj.points = np.float32([k.pt for k in keys]) * scale + (scale - 1) / 2
+        obj._index()
+        return obj
+
+    def _index(self):
+        import cv2
         self.matcher = cv2.FlannBasedMatcher(
             dict(algorithm=1, trees=4), dict(checks=96)
         )

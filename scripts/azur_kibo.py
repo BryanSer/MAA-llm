@@ -15,6 +15,7 @@ import time
 
 from azur_cloud import (
     Cloud,
+    CloudWindowTakeover,
     CloudDisconnected,
     ScreenTimeout,
     audit_regions,
@@ -529,6 +530,27 @@ def map_coverage(client, atlas):
     return audit_regions(client, atlas.map["Id"])
 
 
+def readable_region_count(count):
+    if not isinstance(count, dict):
+        return False
+    completed, total = count.get("completed"), count.get("total")
+    return type(completed) is int and type(total) is int and total > 0 and 0 <= completed <= total
+
+
+def read_coverage_snapshot(client, atlas, directory):
+    regions = map_coverage(client, atlas) or {}
+    if regions and all(readable_region_count(count) for count in regions.values()):
+        atomic_json(directory / f"coverage-{atlas.map['Id']}.json", regions)
+    return regions
+
+
+def coverage_complete(regions):
+    return bool(regions) and all(
+        readable_region_count(count) and count["completed"] == count["total"]
+        for count in regions.values()
+    )
+
+
 def next_site(markers, survey, location, observations, retry_missed):
     choices = []
     for marker in markers:
@@ -576,11 +598,8 @@ def sweep(client, map_ids, retry_missed=False):
         frame = open_map(client)
         if map_fit(atlas, frame) is None:
             travel(client, atlas, (markers[0]["x"], markers[0]["y"]))
-        baseline = map_coverage(client, atlas)
-        atomic_json(journal.parent / f"coverage-{map_id}.json", baseline)
-        if all(
-            c["total"] > 0 and c["completed"] == c["total"] for c in baseline.values()
-        ):
+        baseline = read_coverage_snapshot(client, atlas, journal.parent)
+        if coverage_complete(baseline):
             coverage[map_id] = baseline
             continue
         field(client)
@@ -639,19 +658,13 @@ def sweep(client, map_ids, retry_missed=False):
                 atomic_json(journal, survey)
                 output(result)
                 loc, _ = position(client, atlas)
-            coverage[map_id] = map_coverage(client, atlas)
-            atomic_json(journal.parent / f"coverage-{map_id}.json", coverage[map_id])
-            if all(
-                c["total"] > 0 and c["completed"] == c["total"]
-                for c in coverage[map_id].values()
-            ):
+            coverage[map_id] = read_coverage_snapshot(client, atlas, journal.parent)
+            if coverage_complete(coverage[map_id]):
                 break
             field(client)
             loc, _ = position(client, atlas)
-    full = all(
-        count["total"] > 0 and count["completed"] == count["total"]
-        for regions in coverage.values()
-        for count in regions.values()
+    full = bool(map_ids) and set(coverage) == set(map_ids) and all(
+        coverage_complete(regions) for regions in coverage.values()
     )
     return {
         "scope": list(map_ids),
@@ -731,12 +744,9 @@ def main(argv=None):
     active = args.action != "status"
     with (
         exclusive_lock(lock) if active else nullcontext(),
-        coop.PhysicalInputMonitor() if active else nullcontext() as guard,
+        coop.PhysicalInputMonitor() if active else nullcontext() as monitor,
     ):
-        if guard is not None:
-            if not coop.wait_until_user_idle(guard, idle_threshold=2, max_wait=10):
-                raise RuntimeError("Physical input active")
-            guard.clear_interrupted()
+        guard = CloudWindowTakeover(monitor) if active else None
         client = Cloud(guard, start=args.action in ("start", "sweep"))
         if active and args.action not in ("start", "sweep"):
             from azp.cloud_session import _resume_screen

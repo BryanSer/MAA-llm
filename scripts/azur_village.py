@@ -51,7 +51,7 @@ def local_coverage(markers):
 
 
 def field_observation(atlas, frame, anchor):
-    from azp.rewards import _pickup_lines
+    from azur.providers import pickup_lines as _pickup_lines
 
     match = minimap_position(atlas, frame, anchor)
     pos = None if match is None else [round(float(v), 1) for v in match[0]]

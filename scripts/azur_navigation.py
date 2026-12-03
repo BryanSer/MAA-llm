@@ -160,6 +160,11 @@ def travel_to_node(client, atlas, node):
         time.sleep(0.8)
         im = client.frame()
     client.click(icon)
+    return finish_node_selection(client, atlas, node)
+
+
+def finish_node_selection(client, atlas, node):
+    """Resolve overlapping map items by the full node label, then verify the landing."""
     name = node["Name"].split("·")[0]
 
     def destination(frame):
@@ -172,10 +177,28 @@ def travel_to_node(client, atlas, node):
         ]
         return buttons if name in text else []
 
-    drawer = client.wait(lambda f: len(destination(f)) == 1)
+    def exact_choices(frame):
+        return [v["center"] for v in words(frame, (120, 100, 1840, 930))
+                if "".join(v["text"].split()) == node["Name"]]
+
+    def selection_ready(frame):
+        return len(destination(frame)) == 1 or (map_title(frame) and len(exact_choices(frame)) == 1)
+
+    drawer = client.wait(selection_ready)
+    if not destination(drawer):
+        choice, = exact_choices(drawer)
+        client.click(choice)
+        drawer = client.wait(lambda f: len(destination(f)) == 1)
     client.click(destination(drawer)[0])
     time.sleep(1)
-    client.wait(world, timeout=35)
+    from azur_cloud import ScreenTimeout
+    try:
+        client.wait(world, timeout=35)
+    except ScreenTimeout:
+        # The request was already submitted. A cold cross-map load can
+        # outlast the usual wait. Extend observation once, without another click.
+        output({"teleport": node["Name"], "status": "waiting_for_landing"})
+        client.wait(world, timeout=55, description=f"world after submitted teleport to {node['Name']}")
     loc, _ = position(client, atlas)
     if math.dist(loc, (node["LandingX"], node["LandingY"])) > node["ArrivalRadius"]:
         raise RuntimeError("Actual landing does not match the selected waypoint")
@@ -234,6 +257,43 @@ def minimap_position(atlas, im, near):
     return None if match is None else (match[0] @ [cx, cy, 1], match[1], match[0])
 
 
+def minimap_translation(before, after):
+    """Track scrolling terrain between absolute fixes, excluding the player arrow and rim."""
+    import cv2
+    import numpy as np
+    from azp.vision import MINIMAP_CX, MINIMAP_CY, MINIMAP_R
+
+    if before.size != after.size:
+        return None
+    w, h = before.size
+    x, y, r = round(MINIMAP_CX*w/1920), round(MINIMAP_CY*h/1080), round(MINIMAP_R*h/1080)
+    box = (x-r, y-r, x+r, y+r)
+    first, second = (np.asarray(im.crop(box).convert("L")) for im in (before, after))
+    mask = np.zeros_like(first)
+    cv2.circle(mask, (r, r), r-5, 255, -1)
+    cv2.circle(mask, (r, r), max(8, r//5), 0, -1)
+    points = cv2.goodFeaturesToTrack(first, 90, 0.012, 4, mask=mask)
+    if points is None or len(points) < 8:
+        return None
+    moved, ok, _ = cv2.calcOpticalFlowPyrLK(first, second, points, None)
+    if moved is None:
+        return None
+    back, ok_back, _ = cv2.calcOpticalFlowPyrLK(second, first, moved, None)
+    if back is None:
+        return None
+    good = (ok.ravel() & ok_back.ravel()).astype(bool)
+    good &= np.linalg.norm((back-points).reshape(-1, 2), axis=1) < 0.85
+    p, q = points[good].reshape(-1, 2), moved[good].reshape(-1, 2)
+    if len(p) < 8:
+        return None
+    delta = q - p
+    offset = np.median(delta, axis=0)
+    fit = np.linalg.norm(delta-offset, axis=1) < 1.1
+    if fit.sum() < 8 or fit.mean() < 0.65 or np.min(np.ptp(p[fit], axis=0)) < r*0.5:
+        return None
+    return np.median(delta[fit], axis=0), int(fit.sum())
+
+
 def obstacle_file(map_id):
     return runtime_root() / "state/azur-kibo" / f"terrain-{map_id}.json"
 
@@ -253,7 +313,7 @@ def record_blocked_direction(map_id, location, towards):
     atomic_json(path, memory.to_dict())
 
 
-def terrain_waypoints(atlas, image, start, goal):
+def terrain_waypoints(atlas, image, start, goal, *, blocked_patch=None):
     """Plan in the visible game map, then transform intermediate turns to atlas pixels."""
     import cv2
     import numpy as np
@@ -276,6 +336,10 @@ def terrain_waypoints(atlas, image, start, goal):
         if 0 <= x < 1920 and 0 <= y < 1080:
             grid.memory.record_obstacle(x, y, radius=obstacle.radius * units_to_screen,
                                         penalty=obstacle.penalty)
+    if blocked_patch is not None:
+        point, radius = blocked_patch
+        x, y = (inverse @ [*point, 1]) * scale
+        grid.memory.record_obstacle(x, y, radius=radius * units_to_screen, penalty=1000)
     route = grid.find_path(*endpoints, allow_push_through=False)
     if not route["ok"]:
         return []
@@ -457,7 +521,7 @@ def village_walk(start, goal):
 
 
 def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass=False,
-             follow_symbol=True):
+             follow_symbol=True, on_navigation_frame=None, position_radius_px=None):
     from azp import minimap
     import numpy as np
 
@@ -544,6 +608,8 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             on_arrival = None
             im = field(client)
         im = stable_field(client, im)
+        if on_navigation_frame is not None:
+            im = on_navigation_frame(im, atlas, loc)
         hud = observed_hud(im)
         output(
             {
@@ -554,9 +620,12 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
                 "inliers": inliers,
             }
         )
-        if not via and distance <= 25 and hint(im):
+        if position_radius_px is not None:
+            if not via and distance <= position_radius_px:
+                return "arrived"
+        elif not via and distance <= 25 and hint(im):
             return "hint"
-        if not via and distance < 10:
+        if position_radius_px is None and not via and distance < 10:
             if village:
                 return "hint" if face_puzzle(client, im, hint) else "no_hint_at_site"
             if survey_pass:
@@ -600,7 +669,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             if best_distance - distance < 2:
                 stalls += 1
                 if stalls >= 3:
-                    if not via and distance <= 25 and face_puzzle(client, im, hint):
+                    if position_radius_px is None and not via and distance <= 25 and face_puzzle(client, im, hint):
                         return "hint"
                     if deferred_walk:
                         deferred_walk = False
@@ -639,6 +708,12 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             keys.append("space")
         client.check()
         duration = 0.55 if previous is None else min(1.65, max(0.22, distance / 48))
+        precision = position_radius_px is not None and not via and distance < 4*position_radius_px
+        if precision:
+            # Short taps immediately after a map or leader transition can be
+            # absorbed entirely. Allow for movement onset, and shorten only
+            # the travel portion as the target approaches.
+            duration = min(.55, .16 + (distance - position_radius_px / 2) / 48)
         if hud["is_flying"]:
             # Flying backwards turns the mount and its camera around. Align the
             # camera first using AZP's cloud flight calibration, then move forward.
@@ -646,9 +721,14 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
             if abs(delta) > 7:
                 if not client.backend.turn_camera(round(delta * 5.8), 0, gw=client.window):
                     raise RuntimeError("Cloud flight camera input not delivered")
+                if precision:
+                    camera = wanted % 360
             keys, angle = ["w"], 0
             duration = min(duration, 0.65)
             client.check()
+            if precision:
+                output({"precision_bearing": round(wanted), "turn_degrees": round(delta),
+                        "pulse_seconds": round(duration, 2)})
         if not client.backend.hold_keys(keys, duration, gw=client.window):
             raise RuntimeError("Cloud movement not delivered")
         previous = loc
@@ -656,7 +736,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
         im = client.frame()
         mini = (
             minimap_position(atlas, im, loc)
-            if offset is not None and world(im)
+            if not precision and offset is not None and world(im)
             else None
         )
         if mini is not None and math.dist(previous, mini[0] + offset) < 135:

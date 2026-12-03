@@ -17,7 +17,10 @@ ROUTES = {
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 
-def plan():
+def plan(game=None):
+    from azur import plan as azur_plan
+    if game == "azur":
+        return azur_plan()
     from policy_integrity import read_policy
     from endfield_extras import policy
     native = read_policy("endfield-mxu-daily.json")
@@ -36,6 +39,7 @@ def plan():
         },
         "exploration": {"azur": {"transport": "cloud", "entry": "scripts/azur_kibo.py",
                                  "task": "persistent open-world Kibo puzzles"}},
+        "modules": {"azur": azur_plan()},
         "boundary": "Supervised only. This entry point never launches games or sends input.",
     }
 
@@ -52,14 +56,8 @@ def workflow_status(game, now):
     root = runtime_root()
     day = game_day(now)
     if game == "azur":
-        directory = root / "state" / "azur-kibo"
-        panels = {p.stem.removeprefix("coverage-"): json.loads(p.read_text("utf-8"))
-                  for p in directory.glob("coverage-*.json")}
-        attempts = [json.loads(p.read_text("utf-8")) for p in directory.glob("[0-9]*-*.json")]
-        return {"game_day": day, "games": {"azur": {
-            "transport": "cloud", "verified_sites": sum(a.get("status") == "verified" for a in attempts),
-            "unresolved_attempts": [a["candidate"] for a in attempts if a.get("status") != "verified"],
-            "last_observed_regions": panels}}}
+        from azur.state import status
+        return {"game_day": day, "games": {"azur": status(root, now)}}
     if game == "gf2":
         return {"game_day": day, "games": {"gf2": gf2_verdict(now)}}
 
@@ -92,8 +90,8 @@ def main(argv=None):
     parser.add_argument("--config-dir", type=Path, help="existing directory of local configuration")
     parser.add_argument("--execute", action="store_true", help="init only: copy missing example configs")
     args = parser.parse_args(argv)
-    if args.game and args.action != "status":
-        parser.error("--game is only for status")
+    if args.game and args.action != "status" and not (args.action == "plan" and args.game == "azur"):
+        parser.error("--game selects status or the independent Azur plan")
     if args.execute and args.action != "init":
         parser.error("--execute is only for copying missing config templates")
     values = {"MAA_RUNTIME_ROOT": args.runtime_root, "MAA_CONFIG_DIR": args.config_dir}
@@ -108,7 +106,7 @@ def main(argv=None):
         now = dt.datetime.now(TZ)
         status = 0
         if args.action == "plan":
-            result = plan()
+            result = plan(args.game)
         elif args.action == "status":
             result = workflow_status(args.game, now)
         elif args.action == "verify-gf2":

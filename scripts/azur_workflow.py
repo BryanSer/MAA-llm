@@ -1,0 +1,123 @@
+"""Independent Azur Promilia module. All commands except an explicit run/asset download are offline."""
+import argparse
+import json
+import sys
+
+from azur import DAILY, WORLD, plan
+from azur.state import Journal, status
+from azur_map import SCENES
+from project_paths import runtime_root
+from runner import game_day
+
+
+def run_daily(client, stages):
+    from azur.daily_tasks import harvest, activity, free_gift
+    from azur.seeds import buy_seeds
+    journal = Journal("daily-" + game_day())
+    results = {}
+    for stage in stages:
+        action = {"harvest": harvest, "free-gift": free_gift, "home-shop": buy_seeds}.get(stage)
+        results[stage] = action(client, journal) if action else activity(client, journal, stage)
+    return results
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("plan")
+    sub.add_parser("status")
+    close = sub.add_parser("close-after-share", help="call only after the sighting image was shown to the operator")
+    close.add_argument("--id", required=True, help="id from the sighting receipt")
+    close.add_argument("--execute", action="store_true")
+    assets = sub.add_parser("prepare", help="verify external assets")
+    assets.add_argument("--download", action="store_true")
+    daily = sub.add_parser("daily")
+    daily.add_argument("--stage", choices=DAILY)
+    world = sub.add_parser("world")
+    world.add_argument("--stage", choices=WORLD,
+                       help="default: chest, puzzle, challenge and wumi with rare detection throughout")
+    world.add_argument("--map", choices=SCENES)
+    world.add_argument("--id", type=int, help="one community chest, challenge or Wumi site")
+    world.add_argument("--limit", type=int, help="max new sites or rare waypoints for a single task and map")
+    world.add_argument("--close-on-finish", action="store_true",
+                       help="rare patrol: close on a normal finish; a sighting waits for screenshot delivery")
+    for command in (daily, world):
+        command.add_argument("--start", action="store_true", help="start or reuse CloudShell and enter the world")
+        command.add_argument("--execute", action="store_true", help="allow the selected cloud stage to send input")
+    args = parser.parse_args(argv)
+    if args.action == "plan":
+        return plan(), 0
+    if args.action == "status":
+        return status(runtime_root()), 0
+    if args.action == "close-after-share":
+        from azur.handoff import close_after_share
+        result = close_after_share(runtime_root(), args.id, args.execute)
+        return result, 0 if result["status"] in ("preview", "closed") else 2
+    if args.action == "prepare":
+        from azur.assets import prepare
+        from azur.seeds import prepare_home
+        from azur_flight_scan import guide_file, map_icon_file
+        from prepare_azur_assets import prepare as navigation
+        report = navigation(args.download)
+        prepare_home(args.download)
+        guide_file(args.download)
+        map_icon_file(args.download)
+        return {**report, **prepare(args.download)}, 0
+    is_world = args.action == "world"
+    stages = [args.stage] if args.stage else WORLD[:-1] if is_world else DAILY
+    maps = [args.map] if is_world and args.map else list(SCENES)
+    if is_world:
+        if args.close_on_finish and args.stage != "rare":
+            parser.error("--close-on-finish applies to the dedicated rare patrol")
+        if args.id is not None and (args.id < 0 or not args.map or args.stage not in ("chest", "challenge", "wumi")):
+            parser.error("--id needs one map and a chest, challenge or wumi stage")
+        if args.limit is not None and (args.limit < 1 or not args.map or not args.stage or args.stage == "puzzle"):
+            parser.error("--limit needs a positive count, one map and a non-puzzle stage")
+    if not args.execute:
+        result = {"game": "azur", "mode": "preview", "stages": stages, "input_sent": False,
+                  "start_requested": args.start}
+        if is_world:
+            result.update(maps=maps, site=args.id, limit=args.limit, rare_detection=True)
+            if args.stage == "rare":
+                from azur_flight_scan import SPACING_M
+                result["lane_spacing_m"] = SPACING_M
+                result["close_on_finish"] = args.close_on_finish
+        return result, 0
+    from azur.session import connect, Sighting
+    from azur_cloud import InputPaused
+    try:
+        closing = None
+        with connect(is_world, start=args.start) as client:
+            if is_world:
+                from azur.world import explore
+                results = {}
+                for map_id in maps:
+                    for stage in stages:
+                        results[f"{map_id}/{stage}"] = explore(client, map_id, stage, args.id, args.limit)
+                        if results[f"{map_id}/{stage}"].get("interrupted"):
+                            return {"status": "partial", "stages": results}, 2
+                if args.close_on_finish:
+                    from azur.handoff import close_finished_patrol
+                    closing = close_finished_patrol(runtime_root(), client)
+            else:
+                results = run_daily(client, stages)
+        ok = all(r["status"] in ("verified", "nothing_available", "scanned", "route_traversed")
+                 for r in results.values())
+        ok = ok and (closing is None or closing["status"] == "closed")
+        report = {"status": "finished" if ok else "partial", "stages": results}
+        if closing is not None:
+            report["window_close"] = closing
+        return report, 0 if ok else 2
+    except Sighting:
+        return {"status": "paused", "sighting": status(runtime_root())["latest_sighting"]}, 3
+    except InputPaused as exc:
+        return {"status": "paused", "reason": exc.reason}, 3
+
+
+if __name__ == "__main__":
+    try:
+        report, code = main()
+    except (ImportError, KeyError, OSError, ValueError, RuntimeError) as exc:
+        report, code = {"status": "blocked", "reason": str(exc)}, 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    sys.exit(code)

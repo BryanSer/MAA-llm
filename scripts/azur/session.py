@@ -1,0 +1,204 @@
+"""Bind upstream capture and input to one CloudShell. All world stages share the sighting latch."""
+from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
+import os
+import sys
+import time
+from uuid import uuid4
+
+from azur_cloud import Cloud, CloudWindowTakeover, check_input_pause, entrance, world, words
+from project_paths import runtime_root
+from runner import atomic_json, exclusive_lock
+from .state import frame_file, stops, timestamp
+
+
+class Sighting(RuntimeError):
+    pass
+
+
+class ChallengeScreenLost(RuntimeError):
+    pass
+
+
+class Watch:
+    def __init__(self, root, detector):
+        self.root = root
+        self.detector = detector
+        self.atlas = None
+        self.last_fix = None
+        self.latched = False
+        self.window = None
+
+    def fix(self, atlas, xy):
+        self.atlas = atlas
+        self.last_fix = {"map": atlas.map["Id"], "atlas_xy": list(map(float, xy)), "time": timestamp()}
+
+    def observe(self, frame, release, pause):
+        import numpy as np
+        if self.latched:
+            raise Sighting("Rare candidate already latched")
+        hit = self.detector.find(np.asarray(frame.convert("RGB")))
+        if hit is None:
+            return
+        self.latched = True
+        stamp = timestamp()
+        folder = self.root / "evidence/azur/sightings" / uuid4().hex
+        event = {"id": folder.name, "status": "paused", "time": stamp, "hit": hit, "last_player_fix": self.last_fix,
+                 "player_at_sighting": None, "evidence": str(folder), "menu_confirmed": False}
+        stop = stops(self.root)[1]
+        try:
+            release()
+        except (OSError, RuntimeError) as exc:
+            event["release_error"] = str(exc)
+        stop.parent.mkdir(parents=True, exist_ok=True)
+        with suppress(FileExistsError):
+            with stop.open("x", encoding="utf-8") as marker:
+                marker.write("Rare Kibo candidate at " + stamp + "\n")
+        latest = self.root / "state/azur/latest-sighting.json"
+        # Save the actual detection frame before menu transitions or client shutdown.
+        # Only advertise a screenshot after the image writer has returned successfully.
+        try:
+            if world(frame):
+                path = folder / "hit.png"
+                frame_file(frame, path)
+                event["screenshot"] = str(path)
+            else:
+                event["reason"] = "candidate_outside_confirmed_world"
+        except (OSError, RuntimeError, ValueError) as exc:
+            event["screenshot_error"] = str(exc)
+        atomic_json(latest, event)
+        try:
+            if event.get("screenshot") and "release_error" not in event:
+                event["menu_confirmed"] = pause(frame)
+        except (RuntimeError, OSError, ValueError) as exc:
+            event["menu_error"] = str(exc)
+        try:
+            if event.get("screenshot") and self.atlas is not None:
+                from azur_navigation import minimap_position
+                pos = minimap_position(self.atlas, frame, near=None)
+                if pos is not None:
+                    event["player_at_sighting"] = {"map": self.atlas.map["Id"],
+                                                   "atlas_xy": pos[0].tolist(), "inliers": pos[1]}
+                    if hit["source"] == "community_minimap_candidate":
+                        x1, y1, x2, y2 = hit["bbox"]
+                        icon = pos[2] @ [(x1+x2)/2, (y1+y2)/2, 1]
+                        event["minimap_icon_projection"] = icon.tolist()
+        except (ValueError, RuntimeError, OSError) as exc:
+            event["evidence_error"] = str(exc)
+        if self.window is not None and event.get("screenshot"):
+            from .handoff import window_identity
+            try:
+                event["window"] = window_identity(self.window.hwnd, self.window.pid)
+            except (OSError, RuntimeError) as exc:
+                event["window_error"] = str(exc)
+        atomic_json(folder / "sighting.json", event)
+        atomic_json(latest, event)
+        raise Sighting("Rare Kibo candidate; input stopped and sighting saved")
+
+
+class Session(Cloud):
+    def __init__(self, guard, watch, start=False):
+        self.watch = watch
+        super().__init__(guard, start=start)
+        self.raw = self.backend
+        self.bound = self.window
+        if watch:
+            watch.window = self.bound
+        self.held = set()
+        self.buttons = {}
+        self.challenge_screen = None
+
+    def release(self):
+        # Release only this session's keys and only to its original window.
+        if not self.held and not self.buttons:
+            return
+        current = self.raw.find_window(auto_launch=False)
+        if (current.hwnd, current.pid) != (self.bound.hwnd, self.bound.pid):
+            return
+        for vk in tuple(self.held):
+            if not self.raw.key_up(vk, gw=self.bound):
+                raise RuntimeError("Cloud key release failed")
+            self.held.discard(vk)
+        for up, param in tuple(self.buttons.items()):
+            if not self.raw._post(current.hwnd, up, 0, param):
+                raise RuntimeError("Cloud button release failed")
+            del self.buttons[up]
+
+    def pause(self, frame):
+        if not world(frame) or self.guard.is_interrupted() or stops(runtime_root())[0].exists():
+            return False
+        current = self.raw.find_window(auto_launch=False)
+        if (current.hwnd, current.pid) != (self.bound.hwnd, self.bound.pid):
+            return False
+        if not self.raw.key_press("esc", gw=self.bound):
+            return False
+        for _ in range(3):
+            time.sleep(0.3)
+            screen = self.raw.capture(gw=self.bound)
+            labels = "".join(r["text"] for r in words(screen, (0, 0, 1920, 1080)))
+            if sum(s in labels for s in ("家园中枢", "星临图志", "星源之庭")) >= 2:
+                return True
+        return False
+
+    def frame(self):
+        im = super().frame()
+        if self.watch:
+            self.watch.observe(im, self.release, self.pause)
+        return im
+
+    def post(self, hwnd, msg, value, param):
+        # AZP minigames and puzzle helpers use the active backend internally.
+        # Its final dispatch and reads share the guard even inside an upstream loop.
+        from azp.cloud_protocol import WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP
+        if hwnd != self.bound.hwnd:
+            raise RuntimeError("Input selected another window")
+        if msg not in (WM_KEYUP, 0x0202, 0x0205, 0x0208, 0x020C):
+            self.check()
+            if self.watch and msg in (WM_KEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+                im = self.frame()
+                if (self.challenge_screen and msg == WM_KEYDOWN and value in (ord("E"), ord("R"), ord("F"))
+                        and not self.challenge_screen(im)):
+                    raise ChallengeScreenLost("Challenge bindings are no longer visible")
+                self.check()
+        sent = self.raw._post(hwnd, msg, value, param)
+        if sent:
+            if msg == WM_KEYUP:
+                self.held.discard(value)
+            elif msg == WM_KEYDOWN:
+                self.held.add(value)
+            elif msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+                self.buttons[msg+1] = param
+            elif msg in (WM_LBUTTONUP, WM_RBUTTONUP):
+                self.buttons.pop(msg, None)
+        return sent
+
+
+@contextmanager
+def connect(world_task, *, start=False):
+    root = runtime_root()
+    if not os.environ.get("MAA_RUNTIME_ROOT"):
+        raise ValueError("Set MAA_RUNTIME_ROOT to the shared game runtime before execution")
+    with exclusive_lock(root / "state/azur-kibo.lock"), ExitStack() as stack:
+        check_input_pause(*stops(root))
+        fork = Path(os.environ.get("AZP_ROOT", ""))
+        if not fork.is_absolute() or not (fork / "azp/kibo_wheel.py").is_file():
+            raise ValueError("Set AZP_ROOT to the installed azp-cli cloud fork with badge recognition")
+        if start and not (fork / "azp/cloud_session.py").is_file():
+            raise ValueError("--start needs the azp-cli cloud login extension")
+        sys.path.insert(0, str(fork))
+        stack.callback(sys.path.remove, str(fork))
+        from azp import cloud, coop
+        from azur_flight_scan import FlightIcons
+        watch = Watch(root, FlightIcons()) if world_task else None
+        stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
+        monitor = stack.enter_context(coop.PhysicalInputMonitor())
+        client = Session(CloudWindowTakeover(monitor), watch, start=start)
+        client.backend = cloud.CloudBackend(
+            client.raw.config, _post_message_fn=client.post,
+            _find_window_fn=lambda: client.raw.find_window(auto_launch=False),
+            _capture_fn=lambda window: client.frame())
+        cloud.set_active_cloud_backend(client.backend)
+        stack.callback(client.release)
+        if start:
+            entrance(client)
+        yield client

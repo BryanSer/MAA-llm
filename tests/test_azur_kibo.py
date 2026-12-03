@@ -17,6 +17,51 @@ from azur_village import local_proof
 
 
 class KiboTests(unittest.TestCase):
+    def test_unreadable_region_does_not_erase_a_snapshot_or_complete_a_map(self):
+        atlas = SimpleNamespace(map={"Id":"100000"})
+        old = {"previous":{"completed":2,"total":3}}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            dest = directory/"coverage-100000.json"
+            dest.write_text(json.dumps(old), encoding="utf8")
+            for observed in ({}, {"region":None}, {"region":{"completed":0,"total":0}}):
+                with patch.object(azur_kibo,"map_coverage",return_value=observed):
+                    current = azur_kibo.read_coverage_snapshot(None,atlas,directory)
+                self.assertFalse(azur_kibo.coverage_complete(current))
+                self.assertEqual(json.loads(dest.read_text("utf8")),old)
+            done = {"region":{"completed":3,"total":3}}
+            with patch.object(azur_kibo,"map_coverage",return_value=done):
+                self.assertTrue(azur_kibo.coverage_complete(azur_kibo.read_coverage_snapshot(None,atlas,directory)))
+            self.assertEqual(json.loads(dest.read_text("utf8")),done)
+    def test_overlapping_nodes_select_exact_item_before_confirming_teleport(self):
+        node = {"Name": "弗利斯城·星脉节点", "LandingX": 140, "LandingY": 210, "ArrivalRadius": 15}
+        client = Mock()
+        observations = iter(("selector", "drawer", "world"))
+
+        def wait_for(test, **_kwargs):
+            frame = next(observations)
+            self.assertTrue(test(frame))
+            return frame
+
+        def text(frame, area):
+            if frame == "selector" and area[0] == 120:
+                return [{"text": "奇波对决", "center": (350, 360)},
+                        {"text": node["Name"], "center": (350, 315)}]
+            if frame == "drawer" and area[0] == 1260:
+                return [{"text": node["Name"], "center": (1510, 185)},
+                        {"text": "传送", "center": (1650, 990)}]
+            return []
+
+        client.wait.side_effect = wait_for
+        with patch.object(azur_navigation, "world", side_effect=lambda f: f == "world"), \
+             patch.object(azur_navigation, "map_title", return_value=True), \
+             patch.object(azur_navigation, "words", side_effect=text), \
+             patch.object(azur_navigation.time, "sleep"), \
+             patch.object(azur_navigation, "position", return_value=([139, 211], 20)):
+            result = azur_navigation.finish_node_selection(client, None, node)
+        self.assertEqual([a.args[0] for a in client.click.call_args_list], [(350, 315), (1650, 990)])
+        self.assertEqual(result["position"], [139, 211])
+
     def test_live_hint_with_new_guide_evidence_precedes_unvisited_site(self):
         near = {"id": "map/near", "x": 1, "y": 0}
         known = {"id": "map/prior", "x": 40, "y": 10}

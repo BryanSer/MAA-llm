@@ -1,0 +1,61 @@
+# 云蓝原模块
+
+从仓库根目录运行 `python scripts/azur_workflow.py plan` 查看蓝原自己的任务。统一入口也支持 `python scripts/daily.py plan --game azur` 和 `status --game azur`。蓝原由操作者单独启动，三游戏日常仍按原顺序交接。
+
+| 阶段 | 执行动作 | 怎样看结果 |
+| --- | --- | --- |
+| `harvest` | 从家园中枢收取建筑、牧场的可领取产出 | 查看收获弹窗并返回中枢复查领取标记。田地生产须在游戏内安排好 |
+| `daily-activity`、`weekly-activity` | 分页领取当前可领的任务奖励和活跃宝箱 | 比对本页的任务行和五个宝箱。未解锁档保留，未读清的档列入 `unread_slots`。以后新达成的档可再次检查 |
+| `free-gift` | 商城 → 甄选星品 → 限时珍藏，领取每日惊喜盒子 | 同时识别商品名和免费标记，再在详情页确认免费。领取后复核奖励与首格变化 |
+| `home-shop` | 回家园，按小地图前往栗栗花，逐屏选取所有有库存的种子，包括永久限购种子 | 每个商品按“剩余包数、单包价格、硬币余额”计算可买量，在详情复核商品名、数量和总价。收取回执后核对余额并重读货架。余额不足和无法辨认的可购卡片单列 |
+| `chest` | 根据当日随机宝箱候选点自动寻路，看到选中的宝箱交互后开箱 | 点位本身只用于导航。开箱后的新拾取提示和原交互消失才算完成 |
+| `puzzle` | 调用已有跨点巡查、属性识别、轮盘施法与核验 | 复用原 `azur-kibo` 点位回执。地区计数和夏露露村的现场回执规则见[解谜说明](AZUR-KIBO.md) |
+| `challenge` | 按挑战点位前往现场，自动处理祖赞卡之梯、变身菜鸡、坐骑挑战 | 核对子玩法界面再交给相应求解器，按同一区域挑战数恰好加一验收。其余玩法统计为 `unsupported` |
+| `wumi` | 前往乌咪点位，识别乌咪交互，或识别近距离乌咪图标旁的“调查” | 同一区域、相同分母且乌咪数恰好加一才验收 |
+| `rare` | 在所选地图按 80 米行距巡查，在已核实两角色及空随战槽的飞行编队中切人刷新提示 | 命中主画面或小地图候选即停止本轮，释放按键，写入蓝原 STOP，尝试打开主菜单并记录现场 |
+
+## 接入方式
+
+| 来源 | 模块实际复用的部分 |
+| --- | --- |
+| [azp-cli](https://github.com/JWhiteCat/azp-cli) 和[公开 CloudShell fork](https://github.com/Ling-ye/azp-cli/tree/2f2edb881761fa705e2646edc966ad0a8b0fbafe) | Python 调用云窗口后端、OCR、模板匹配、交互提示、奇波轮盘、导航和三个小游戏求解器。本机 fork 如提供 `open_cloud_chest` 和 `read_region_progress` 则直接调用。公开基线缺少这两个函数时，使用同一后端和 OCR 读取所需证据 |
+| [AzurAssistant](https://github.com/1848639272/AzurAssistant/tree/13eab8787901034416d2f90be434021624b832a6/AzurAssistant/assets) | 地图 SIFT 特征、传送节点、活动行与宝箱布局、商城按钮、搜索区域和匹配阈值 |
+| [ok-ap](https://github.com/longer-sausage/ok-ap/tree/10da24a4fef70eb3fb0861b6f414064fdec557db) | 调用 `read_team_hud` 识别主控槽位，调用 `JengaDetector.is_active` 核对祖赞卡之梯的小游戏画面，复用家园领取和奖励回执模板 |
+
+家园商人和野外候选点取自[互动地图](https://ap-map.csxylic.com/)。种子报价按本次画面读取，数量单位可对照[公测实录第 5 集 29:40](https://www.bilibili.com/video/BV1uGymz1EZG/?p=5&t=1780)。模块只根据实际识别到的窗口发送输入，一次执行共用一把 `azur-kibo.lock`。
+
+## 部署与运行
+
+使用[云窗口运行环境](AZUR-KIBO.md)中的 Windows Python。将 `AZP_ROOT` 指向上述 cloud fork 的源码根目录，配置已有 CloudShell，并将 `MAA_RUNTIME_ROOT` 指向账号的既有共享运行目录。可选的 `AZUR_SOURCES` 指向含 `AzurAssistant/`、`ok-ap/` 的资源目录，默认使用仓库的 `tools/sources`。源码与素材按固定版本和 SHA-256 校验。
+
+```powershell
+python scripts/azur_workflow.py prepare --download
+python scripts/azur_workflow.py prepare
+python scripts/azur_workflow.py status
+python scripts/azur_workflow.py daily
+python scripts/azur_workflow.py daily --stage home-shop
+python scripts/azur_workflow.py world --map 100000
+python scripts/azur_workflow.py world --map 101000 --stage wumi --limit 1
+python scripts/azur_workflow.py world --map 100000 --stage rare --limit 2 --close-on-finish
+python scripts/azur_workflow.py world --map 101000 --stage rare --start --close-on-finish
+```
+
+`daily` 和 `world` 默认打印预览。实际运行需要有人确认此游戏和阶段已获授权、云窗口已登录并处于可识别页面，然后在同一命令末尾加 `--execute`。`world` 默认依次巡宝箱、解谜、挑战和乌咪，全程检查稀有提示。专门寻找稀有奇波时选 `--stage rare`。省略 `--map` 会巡查三张野外图。`--id` 可指定当前地图的单个社区点位。
+
+## 暂停与恢复
+
+`--start` 将启动或复用 CloudShell、进入大世界、检查编队及运行选定阶段串在同一把游戏锁下，需要安装带 `azp/cloud_session.py` 的云登录扩展。省略 `--execute` 仍只预览。启动和附加都尊重现有暂停；退出码 3 的回执会区分全局 `shared_STOP`、游戏专用 `azur_STOP`、人工接管 `operator_takeover` 与带独立回执的稀有命中。
+
+普通巡查帧只在内存中识别。带 `--close-on-finish` 的稀有巡查在正常跑完或达到指定航点数后关闭本次云窗口。仅当野外画面出现稀有提示时，模块保存当时的 `hit.png`，暂停并返回命中回执。界面无法确认时停手并记文字原因。操作者要求先发图再关闭时，先把回执 `screenshot` 指向的图片展示到当前会话，之后调用 `python scripts/azur_workflow.py close-after-share --id <本次命中ID> --execute`。此入口只请求关闭命中时绑定的云窗口，并保留暂停文件。图片未发送时保留现场。
+
+80 米是相邻巡查线的横向距离。沿线导航仍按最多 30 米设置一个航点，持续检查提示。到点时用大地图独立复核玩家距目标是否在 2 米内；小地图定位出现漂移时重新定位并修正。游标按地图和行距保存，旧路线文件保留。限次实测可从回执核对行距、已确认切人次数，以及本轮开始和最后一次玩家定位。
+
+当前客户端在飞行中会拒绝打开编队。巡查从空中开始时，先到同图已核对的传送落点，角色仍在骑乘时按“退出骑乘”，看到步行控件后检查当前编队。准备至少两名可切换角色，并清空三个随战槽。模块核对第一、第二角色位后起飞。飞行徽标同时变暗时，用本轮地面实测的生命上限区分主控；身份无法判定就悬停。
+
+已有游标时，跨图选靠近待巡航点的传送节点。传送提交后只等野外画面和落点配准，加载慢可延长一次只读等待。紧接着的编队检查复用刚确认的落点。战斗、加载或飞行控件暂时不可读时，释放按键观察；超时保留最后一帧的文字判定。切人的确认同样只复读画面，STOP 和人工接管优先。
+
+用 `status` 的 `rare_routes` 查看每图的下个航点、上个已验收点、缺口数和最近一轮的文字回执。接入航线时的 `last_fix` 是玩家定位；只有距目标 2 米内的大地图复核才能写入 `last_verified`。普通受阻只记录该点并转向下一点，同一段连续五个航点失败才交接到下一条线，未访问的索引范围单列。遇到 STOP、稀有提示或识别超时，保留原目标等下次接续。新一轮开始前归档上一轮游标及缺口。
+
+发现记录在共享运行目录的 `state/azur/latest-sighting.json`。打开它的 `evidence` 目录查看命中帧和这一遭遇的独立回执。`player_at_sighting` 是从命中帧定位的玩家图集坐标，`last_player_fix` 是最近一次已知位置和时间。小地图识别命中时另记图标投影位置。大世界气泡提供方向，无法直接推算奇波精确坐标。定位失败留空，菜单是否成功打开单列为 `menu_confirmed`。实机冻结效果与稀有个体的检出率仍需现场验证。
+
+日常回执位于 `state/azur/daily-<游戏日>.json`，野外点位在 `state/azur/world.json`，旧解谜账本继续保存在 `state/azur-kibo/`。每次提交先写 `pending`，结果无法归因时保留 `unknown` 或原始未决记录。先查看同一条回执的前后帧、区域计数及实际库存。暂停后由操作者接管，只在明确恢复并核对原 STOP 与账本后继续。实际结算、地图可达性和公测稀有阳性的账号端到端验收需单独进行。

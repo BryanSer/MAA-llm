@@ -7,6 +7,7 @@ import json
 import time
 
 from azur_map import NAV
+from azur.providers import region_progress as read_region_progress
 from project_paths import PROJECT, runtime_root
 
 
@@ -20,6 +21,63 @@ class CloudDisconnected(RuntimeError):
 
 class ScreenTimeout(RuntimeError):
     """Frames were captured but did not reach the expected visible state."""
+
+
+class InputPaused(RuntimeError):
+    """The operator or a STOP marker owns the session; never retry game input."""
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def check_input_pause(shared_stop, game_stop, guard=None):
+    if shared_stop.exists():
+        raise InputPaused("shared_STOP")
+    if game_stop.exists():
+        raise InputPaused("azur_STOP")
+    if guard is not None and guard.is_interrupted():
+        raise InputPaused("operator_takeover")
+
+
+class CloudWindowTakeover:
+    """Yield on foreground game interaction while background PostMessage input is in use."""
+
+    def __init__(self, physical_monitor, game_in_foreground=None):
+        self.physical_monitor = physical_monitor
+        self.game_in_foreground = game_in_foreground
+        self.was_foreground = bool(game_in_foreground and game_in_foreground())
+        self.interrupted = False
+
+    @classmethod
+    def for_window(cls, physical_monitor, hwnd):
+        guard = cls(physical_monitor)
+        guard.bind(hwnd)
+        return guard
+
+    def bind(self, hwnd):
+        import win32con
+        import win32gui
+
+        def game_in_foreground():
+            foreground = win32gui.GetForegroundWindow()
+            return bool(foreground and (
+                foreground == hwnd
+                or win32gui.GetAncestor(foreground, win32con.GA_ROOTOWNER) == hwnd
+            ))
+
+        self.game_in_foreground = game_in_foreground
+        self.was_foreground = game_in_foreground()
+        if self.was_foreground and self.physical_monitor.physical_idle_seconds() < 2:
+            self.interrupted = True
+
+    def is_interrupted(self):
+        if self.game_in_foreground is None:
+            return False  # Cloud checks STOP before launching or finding its window.
+        foreground = self.game_in_foreground()
+        if foreground and (not self.was_foreground or self.physical_monitor.is_interrupted()):
+            self.interrupted = True
+        self.was_foreground = foreground
+        return self.interrupted
 
 
 class Cloud:
@@ -44,6 +102,8 @@ class Cloud:
             if start
             else self.backend.find_window(auto_launch=False)
         )
+        if isinstance(guard, CloudWindowTakeover) and guard.game_in_foreground is None:
+            guard.bind(self.window.hwnd)
         if start and min(self.window.width, self.window.height) <= 0:
             import win32con
             import win32gui
@@ -65,10 +125,8 @@ class Cloud:
             raise RuntimeError("MaaFramework could not connect to the cloud window")
 
     def check(self):
-        if self.guard is not None and (
-            self.stop.exists() or self.game_stop.exists() or self.guard.is_interrupted()
-        ):
-            raise RuntimeError("STOP or physical user input")
+        if self.guard is not None:
+            check_input_pause(self.stop, self.game_stop, self.guard)
         if hasattr(self, "window"):
             current = self.backend.find_window(auto_launch=False)
             if (current.hwnd, current.pid) != (self.window.hwnd, self.window.pid):
@@ -102,6 +160,10 @@ class Cloud:
             if predicate(frame):
                 return frame
             time.sleep(0.25)
+        # The interactive login extension is optional for an already bound window.
+        from importlib.util import find_spec
+        if find_spec("azp.cloud_session") is None:
+            raise ScreenTimeout(f"Timed out waiting for {description or predicate.__name__}")
         from azp.cloud_session import _resume_screen
 
         screen, _ = _resume_screen(frame)
@@ -113,7 +175,7 @@ class Cloud:
 
 
 def words(image, area):
-    from azp.ocr_tpl import ocr_roi
+    from azp.ocr_engine import ocr_roi
 
     return ocr_roi(image, roi=area, min_score=0.40)["items"]
 
@@ -235,7 +297,6 @@ def close_receipt_point(image):
 
 def entrance(client):
     from azp.cloud_session import _resume_screen
-    from azp.screen_semantics import read_region_progress
 
     sent = []
     last = None
@@ -282,8 +343,6 @@ def entrance(client):
 
 
 def open_map(client):
-    from azp.screen_semantics import read_region_progress
-
     frame = client.wait(
         lambda im: world(im) or map_title(im) or read_region_progress(im)["ok"],
         description="world or adventure map",
@@ -331,8 +390,6 @@ def field(client):
 
 
 def panel(client):
-    from azp.screen_semantics import read_region_progress
-
     im = client.frame()
     result = read_region_progress(im)
     if not result["ok"]:
@@ -354,7 +411,6 @@ def panel(client):
 
 
 def audit_regions(client, map_id=None):
-    from azp.screen_semantics import read_region_progress
     from azp.vision import mask_uid_image
 
     regions = {}

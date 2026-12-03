@@ -8,7 +8,7 @@
 
 [开始使用](docs/GETTING_STARTED.md) · [Daily Automation 运行框架](docs/DAILY-AUTOMATION.md) · [MuMu 路由与固定清单](docs/MUMU-DAILY.md) · [运行说明](docs/RUNBOOK.md) · [支持与验证边界](docs/VALIDATION.md) · [中断恢复](docs/RECOVERY.md) · [安全与隐私](SECURITY.md)
 
-《云·蓝色星原》的奇波探索有独立入口。它通过 MaaFramework 读取云窗口，调用 AZP 操作游戏，并用地区面板的奇波计数验收。奇波进度跨游戏日保存。[部署和运行云蓝原](docs/AZUR-KIBO.md)
+《云·蓝色星原》有独立的家园、领奖和大世界探索入口。先用 `python scripts/azur_workflow.py plan` 查看阶段，`status` 查看历史回执和稀有奇波暂停记录。[蓝原模块、部署与命令](docs/AZUR.md)
 
 ## 可以做什么
 

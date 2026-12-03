@@ -1,5 +1,7 @@
 # 云蓝原的奇波探索
 
+寻找异色、闪光和星彩个体时，参见[特殊奇波飞行扫图设计与离线回放](AZUR-FLIGHT-SCAN.md)。下文的 `sweep` 访问地图解谜机关。
+
 在 Windows 运行 `scripts/azur_kibo.py`。MaaFramework 的 Win32 控制器读取原尺寸云窗口、平移游戏地图。AZP 的 CloudShell 负责启动和游戏内输入。地图定位使用 AzurAssistant 的三套 SIFT 特征与传送节点，登录弹层使用 ok-ap 的领取回执模板。[AzurAssistant](https://github.com/1848639272/AzurAssistant/tree/24b5cc959ae145394c570b129cc7c80718c805af/AzurAssistant/assets/navigation) · [ok-ap](https://github.com/longer-sausage/ok-ap/tree/bc316aa3710de67d1e42ead0236663b03903a45b/ok_templates)
 
 首选路线来自愚蠢的狐nick公开的公测收集录像。将章节首图的白色奇波标记配准到对应游戏地图，得到候选坐标。部分章节在一张画面中拼接了不同缩放的地图，需要分别配准。补充点位来自社区互动地图，两个来源在多处机关的位置和数量上有差异。角色到点后还要寻找实际高度、朝向和屏幕上的解谜提示。[公测收集录像](https://www.bilibili.com/video/BV1PsymzqEe1/) · [互动地图](https://ap-map.csxylic.com/) · [仓库中的路线坐标](../policies/azur-kibo-routes.json)
@@ -17,6 +19,12 @@ python scripts/azur_kibo.py catalog
 ```
 
 ## 操作
+
+### 支线使用的本地识别能力
+
+支线执行器通过游戏任务日志核对当前目标。剧情界面复用 AzurAssistant 清单里的模板、搜索范围和匹配阈值，以及 ok-ap 的跳过图标。交互提示和地图寻路使用 azp-cli 的视觉识别和地形成本图。执行器每次只向已经核对的云窗口发送当前动作，目标变化和整条任务完成分别留回执。[AzurAssistant 剧情识别](https://github.com/1848639272/AzurAssistant/blob/13eab8787901034416d2f90be434021624b832a6/AzurAssistant/Features/Realtime/RealtimeRecognizer.cs) · [ok-ap 剧情触发器](https://github.com/longer-sausage/ok-ap/blob/10da24a4fef70eb3fb0861b6f414064fdec557db/src/tasks/trigger/skip_dialog_task.py) · [azp-cli 交互识别](https://github.com/JWhiteCat/azp-cli/blob/723a100e7c16f450aa9ff0b601c3fe260b56613d/azp/screen_semantics.py)
+
+任务要求等到指定时段时，可从游戏菜单顶部的时钟向未来拖动滑块。应在游戏确认调时后重新读取任务日志。有专属成就的支线，可以用实际出现的成就名称、该成就的解锁条件和任务列表变化交叉核验。[官方游戏时钟指南](https://azurpromilia.nexon.com/info/guide/3586546)
 
 | 命令 | 结果 |
 | --- | --- |
