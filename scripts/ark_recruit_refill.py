@@ -12,7 +12,7 @@ SENIOR = "资深干员"
 ROBOT = "支援机械"
 POLICY = {
     "stars": [3, 4, 5], "duration_minutes": 540, "slots": 4, "permit_per_slot": 1,
-    "preserve": [TOP], "refresh": False, "expedite": False,
+    "preserve": [TOP], "refresh": True, "expedite": False,
 }
 
 
@@ -22,6 +22,41 @@ def read_policy():
          and all(type(policy[k]) is int for k in ("duration_minutes", "slots", "permit_per_slot"))
          and all(type(star) is int for star in policy["stars"]), "unsafe or unsupported refill policy")
     return policy
+
+
+def maa_recruit_task(policy=None):
+    """Pinned MAA AutoRecruitTask hires finished candidates before refilling."""
+    policy = read_policy() if policy is None else policy
+    need(policy == POLICY, "unsafe or unsupported refill policy")
+    return {
+        "type": "Recruit",
+        "params": {
+            "select": [4, 5],
+            "confirm": [3, 4, 5],
+            "times": policy["slots"],
+            "refresh": policy["refresh"],
+            "force_refresh": False,
+            "expedite": False,
+            "set_time": True,
+            "recruitment_time": {str(star): policy["duration_minutes"] for star in policy["stars"]},
+            "preserve_tags": list(policy["preserve"]),
+            "report_to_penguin": False,
+            "report_to_yituliu": False,
+            "server": "CN",
+        },
+    }
+
+
+def next_slots(states):
+    """Plan from one freshly reviewed four-slot overview, never from callbacks."""
+    need(isinstance(states, list) and len(states) == 4
+         and all(state in ("candidate_ready", "empty", "running", "locked", "six_star_hold") for state in states),
+         "need all four current recruitment slot states")
+    hire = [slot for slot, state in enumerate(states, 1) if state == "candidate_ready"]
+    if hire:
+        return {"phase": "hire", "slots": hire}
+    empty = [slot for slot, state in enumerate(states, 1) if state == "empty"]
+    return {"phase": "refill" if empty else "no_work", "slots": empty}
 
 
 def read_pool(path=None):
@@ -49,12 +84,13 @@ def read_pool(path=None):
     return operators, sha(raw)
 
 
-def decide(tags, permit_count, pool, policy):
+def decide(tags, permit_count, pool, policy, *, refresh_count=None):
     operators, digest = pool
     known = set().union(*(row[2] for row in operators))
     need(isinstance(tags, list) and len(tags) == 5 and all(isinstance(t, str) and t in known for t in tags)
          and len(set(tags)) == 5, "need exactly five distinct visible CN tags")
     need(integer(permit_count), "visible ordinary permit count required")
+    need(refresh_count is None or integer(refresh_count), "visible free refresh count required")
     common = {"pool_sha256": digest, "refresh": False, "expedite": False}
     if TOP in tags:
         return {**common, "action": "hold-six-star"}
@@ -71,6 +107,9 @@ def decide(tags, permit_count, pool, policy):
                 ranked.append((min(row[0] for row in p), selection, sorted(row[1] for row in p)))
     need(bool(ranked), "no applicable ordinary recruitment pool")
     tier, selection, candidates = min(ranked, key=lambda x: (-x[0], len(x[1]), tuple(tags.index(tag) for tag in x[1])))
+    if tier == 3 and refresh_count and policy["refresh"]:
+        return {**common, "action": "refresh-once-and-review", "refresh": True,
+                "minimum_stars_if_tags_hold": tier, "refresh_cost": 1}
     return {**common, "action": "start", "minimum_stars_if_tags_hold": tier,
             "selected_tags": list(selection), "candidate_count": len(candidates),
             "candidates": candidates if selection else [],
@@ -100,7 +139,8 @@ def review_slot(slot, stage, data, record, *, get_pool=read_pool, get_policy=rea
     need(stage == "reserve" and {"overview", "confirm"} <= screens.keys()
          and f.get("slot_state") == "empty" and f.get("paid_prompt") is False,
          "empty slot and current confirmation without a paid prompt required")
-    result = decide(f.get("tags"), f.get("permit_count"), get_pool(), get_policy())
+    result = decide(f.get("tags"), f.get("permit_count"), get_pool(), get_policy(),
+                    refresh_count=f.get("refresh_count"))
     need(result["action"] == "start", "unsafe or ineligible slot: " + result["action"])
     need(f.get("selected_tags") == result["selected_tags"]
          and f.get("duration_minutes") == result["duration_minutes"]
@@ -128,11 +168,26 @@ def review_skip(slot, reason, data):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool", type=Path, help="installed MAA CN resource/recruitment.json")
-    parser.add_argument("--tags", nargs=5, required=True)
-    parser.add_argument("--permits", required=True, type=int)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--tags", nargs=5)
+    mode.add_argument("--slot-states", nargs=4, help="four reviewed slot states; six_star_hold never blocks other slots")
+    mode.add_argument("--maa-task", action="store_true")
+    parser.add_argument("--permits", type=int)
+    parser.add_argument("--refresh-count", type=int, help="visible free refreshes on the current slot")
     args = parser.parse_args(argv)
+    if args.tags is not None and args.permits is None:
+        parser.error("--tags requires --permits")
+    if args.tags is None and any(x is not None for x in (args.pool, args.permits, args.refresh_count)):
+        parser.error("--pool, --permits and --refresh-count require --tags")
     try:
-        print(json.dumps(decide(args.tags, args.permits, read_pool(args.pool), read_policy()), ensure_ascii=False))
+        if args.slot_states is not None:
+            result = next_slots(args.slot_states)
+        elif args.maa_task:
+            result = maa_recruit_task()
+        else:
+            result = decide(args.tags, args.permits, read_pool(args.pool), read_policy(),
+                            refresh_count=args.refresh_count)
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     except (Blocked, OSError, ValueError) as e:
         parser.exit(2, f"Blocked: {e}\n")

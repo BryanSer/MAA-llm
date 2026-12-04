@@ -4,6 +4,6 @@
   "slots": 4,
   "permit_per_slot": 1,
   "preserve": ["高级资深干员"],
-  "refresh": false,
+  "refresh": true,
   "expedite": false
 }

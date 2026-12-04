@@ -27,5 +27,6 @@
     "enabled": true,
     "mail": true
   },
-  "supplement_policy": "approved-ark-operations-v2"
+  "supplement_policy": "approved-ark-operations-v2",
+  "reward_review_policy": "daily-weekly-mail-v1"
 }

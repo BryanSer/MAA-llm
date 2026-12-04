@@ -11,13 +11,22 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 
 与其他游戏串行时使用 [统一编排技能](../maa-daily-automation/SKILL.md) 的共享数据目录，不从第二份账本启动。
 
+## 必做验收顺序（优先于下方旧加急流程）
+
+1. 先聘用四槽中所有现成候选人，再按国服当前池为可用槽计算最高保证星级。仅 3/4/5 星普通确认，缺 4 星且明确有免费次数时先刷新再重算，六星只跳过该槽，不阻塞换其他槽或后续日常；不动计时槽。检查四槽、两类动作分开留证。
+2. 基建直接用 MAA `Infrast`，完整设施、Normal、`Money` 贸易站无人机；检查全部可执行待办、交付和实际加速。
+3. 信用照旧。邮箱领取当前可领免费附件，并核对没有遗漏。
+4. 最后日常、周常分别检查并领取全部已解锁档，截图核对两页剩余状态。未解锁不冒充已领；回调成功不冒充视觉验收。
+
+参见 [新版方舟清单](../../../docs/MUMU-DAILY.md#明日方舟基础与非战斗)。
+
 ## 固定流程
 
 1. 从仓库根运行 python scripts/daily_pipeline.py status、python scripts/daily_audit.py。北京时间 04:00 切日。核对旧工作副本与本副本账本；不能用新目录避开当天已执行记录。
 2. 配置缺失时按 [README](../../../README.md) 初始化。用 scripts/maa_source.py 的 arknights 固定提交构建 MaaCore 和 Python 绑定。默认预览，执行需显式 --execute；不覆盖原安装。
 3. 准备启动用 python scripts/prepare_game.py --game arknights，获授权后加 --execute。核对官方服、MuMu 实例和 loopback ADB serial；检查真实进程、登录与当前画面。
 4. TL-9 已关闭。没有用户新增的精确关卡授权、适配和当前可代理证据时跳过战斗，不运行曾指定 TL-9 的基础战斗命令，不耗理智；非战斗阶段独立核验。不自动换关。
-5. 公招加急、全部基建、信用购买、领奖用 `scripts/ark_operations_v2.py` 单轮。若已有用户手动开出的六星槽且 v2 无法避开，不运行会接管该槽的整轮；只执行可独立安全验证的项目。先无参数预览，再 --execute --home-reviewed --home-evidence <五分钟内主页PNG>。不串联旧 operations、accelerated 或补打脚本。
+5. 用 `python scripts/ark_operations_v2.py --stage recruit`、`--stage infrast`、最终 `--stage final-awards` 分三次独立预览；实机各阶段添加 `--execute --home-reviewed --home-evidence <当前首页 PNG>`。信用照原批准清单独立执行。每段回到首页重新取证；同日不要混用这一入口、旧整批 v2、operations 或 accelerated。确认邮件、日常、周常无可领取档后，为 final-awards 使用 `--record-final-review --summary <执行摘要> --daily-evidence <日常 PNG> --weekly-evidence <周常 PNG> --mail-evidence <邮箱 PNG>`。有未核实的页时不记完成。
 6. 按任务/配置/版本、taskid+uuid 完整回调、SHA 和 worker 状态核验。无并行公招操作时执行下方四槽必做公招，再核验实际奖励页与资源；PNG 格式或回调完成不等于视觉验收。
 7. 全部要求通过后用 scripts/finish-game.ps1 预览并关闭精确对应游戏/MAA，验证进程消失。仅在另有授权且无其他游戏/下载时处理模拟器。
 
@@ -32,7 +41,7 @@ description: 在 Windows 的指定 MuMu 实例中准备、监督和核验官服�
 ## 必做公招（3、4、5 星）
 
 1. **逐一核对四槽。** 检查 1–4 号槽。补槽不依赖加急：缺加急许可、未执行加急或别槽不明，都不挡住已核实的安全空槽；如仍有公招操作在提交或运行，等操作停止后再获取新画面。正在计时的不取消，待聘结果只有确认是 3–5 星且不会动到保留的六星槽才处理，无法核实只挂起该槽；「高级资深干员」出现时整槽留空，原标签不刷新、不提交。手动开的六星也不代加急或聘用。不要把准备开招界面或 MAA 的确认次数当成槽位已填。
-2. **脚本计算而不猜标签。** 用当前 MuMu 国服画面上的五个标签及许可数运行 `python scripts/ark_recruit_refill.py --permits <招聘许可数> --tags <按界面顺序的五个标签>`。默认读配置指定安装的 MAA 国服招募表；可用 `--pool` 只读核验其他安装。先确认资源表与当前游戏版本匹配，表缺失、过时或标签不识别就停。配置 `config.example/ark-recruit-refill.json` 固定只允许 3/4/5 星、9 小时、每槽一张普通招聘许可、禁止刷新和加急。优先选标签保留时最低星级最高的组合；「资深干员」单独可纳入五星，「支援机械」不作为一星目标。不承诺普通标签不会被系统划掉。
+2. **脚本计算而不猜标签。** 用当前 MuMu 国服画面上的五个标签及许可数运行 `python scripts/ark_recruit_refill.py --permits <招聘许可数> --tags <按界面顺序的五个标签>`。默认读配置指定安装的 MAA 国服招募表；可用 `--pool` 只读核验其他安装。先确认资源表与当前游戏版本匹配，表缺失、过时或标签不识别就停。配置 `config.example/ark-recruit-refill.json` 固定只允许 3/4/5 星、9 小时、每槽一张普通招聘许可、该次提交禁止同时刷新和加急。优先选标签保留时最低星级最高的组合；「资深干员」单独可纳入五星，「支援机械」不作为一星目标。不承诺普通标签不会被系统划掉。
 3. **预约后才点一次。** 用 `mumu_daily.py` 的 `recruit-refill-slot-1` 到 `recruit-refill-slot-4` 一次一个：空槽用当前总览和同槽 9 小时确认图 `reserve`；同屏确认选号、选中标签、普通许可和报价后才点一次。再用最新总览 `verify` 对照同槽标签、倒计时与许可/龙门币差值。已计时、保留六星、许可不足用对应 `observe`。提交结果不明保留预约/未知，不重试、不另起 v2。
 4. **收尾看四槽结果。** 正常结果应是四槽在跑，或明确有六星留空；不足或不明按槽报告并标记公招部分完成，不以领奖或退出代替验收。补槽规划和账本不会点击游戏，画面核对与单次提交仍由监督者负责。详细字段见 [证据命令](../../../docs/MUMU-EVIDENCE.md#明日方舟逐槽公招补位)。
 

@@ -13,7 +13,9 @@ import ark_plan as original # Import before isolated child patches runner plan.
 
 from project_paths import runtime_root
 ROOT = runtime_root()
-
+REWARD_REVIEW_POLICY = 'daily-weekly-mail-v1'
+STAGES = {'recruit': 'Recruit', 'infrast': 'Infrast', 'final-awards': 'Award'}
+FINAL_REWARD_SCREENS = ('daily', 'weekly', 'mail')
 
 
 def make_plan(c):
@@ -26,7 +28,19 @@ def make_plan(c):
 
  tasks[1]['params'].update(drones='Money',replenish=False)
 
- return tasks
+ stage=c.get('operations_stage')
+ if stage is not None and stage not in STAGES:raise ValueError('Unknown operations stage')
+ policy=c.get('reward_review_policy')
+ if policy not in (None,REWARD_REVIEW_POLICY):raise ValueError('Unsupported reward review policy')
+ if policy==REWARD_REVIEW_POLICY:
+  # Native Award processes both DailyTask and WeeklyTask, then MailBegin.
+  # The other switches are never enabled by a profile.
+  tasks[-1]['params']['mail']=True
+  from ark_recruit_refill import POLICY, maa_recruit_task
+  tasks[0]=maa_recruit_task(c.get('recruitment_policy',POLICY))
+ elif stage is not None:
+  raise ValueError('Standalone stages require the current operations contract')
+ return [t for t in tasks if stage is None or t['type']==STAGES[stage]]
 
 ORIGINAL_MAKE_PLAN=base.make_plan
 
@@ -36,19 +50,25 @@ def stop_check():
 
  if (ROOT/'STOP').exists():raise RuntimeError('STOP requested')
 
-def guard():
-
- p=ROOT/'state'/f'arknights-{base.game_day()}.operations.attempt.json'
-
- if list(p.parent.glob(p.name+'*')) or list(p.parent.glob(f'arknights-{base.game_day()}.accelerated-*.attempt.json*')):raise RuntimeError('Operations already attempted; inspect evidence, never replay')
-
- return p
+def ledger_path(stage=None):
+ if stage is not None and stage not in STAGES:raise ValueError('Unknown operations stage')
+ suffix=f'.{stage}' if stage else ''
+ return ROOT/'state'/f'arknights-{base.game_day()}.operations{suffix}.attempt.json'
 
 
+def guard(stage=None):
+ own=ledger_path(stage)
+ # Never replay a stage even with an unknown or incomplete receipt. The
+ # original bundled entry and standalone entry must not submit the same task.
+ conflicts=(own,ledger_path()) if stage else (own,*(ledger_path(key) for key in STAGES))
+ if any(list(p.parent.glob(p.name+'*')) for p in conflicts) or list(own.parent.glob(f'arknights-{base.game_day()}.accelerated-*.attempt.json*')):
+  raise RuntimeError('Operations already attempted; inspect evidence, never replay')
+ return own
 
-def bound_summary(summary=None):
 
- ledger=ROOT/'state'/f'arknights-{base.game_day()}.operations.attempt.json'
+def bound_summary(summary=None,stage=None):
+
+ ledger=ledger_path(stage)
 
  if summary is None and not ledger.exists():return None
 
@@ -60,27 +80,27 @@ def bound_summary(summary=None):
 
  record=base.read_json(path)
 
- if record.get('game')!='arknights' or record.get('day')!=base.game_day() or Path(record.get('run_dir','')).resolve()!=path.parent:raise RuntimeError('Summary game/day/run binding mismatch')
+ if record.get('game')!='arknights' or record.get('day')!=base.game_day() or record.get('stage')!=stage or Path(record.get('run_dir','')).resolve()!=path.parent:raise RuntimeError('Summary game/day/run binding mismatch')
 
  return path,record
 
 
 
-def status(summary=None):
+def status(summary=None,stage=None):
 
- loaded=bound_summary(summary)
+ loaded=bound_summary(summary,stage)
 
  return loaded[1] if loaded else {'status':'not_attempted'}
 
 
 
-def resume_check(summary,require_complete=False):
+def resume_check(summary,require_complete=False,stage=None,require_reward_review=False):
 
- path,record=bound_summary(summary);folder=path.parent
+ path,record=bound_summary(summary,stage);folder=path.parent
 
  if path.name!='summary.json' or folder.parent!=(ROOT/'runs').resolve() or record.get('schema')!=2 or record.get('day')!=base.game_day():raise RuntimeError('Not a current v2 receipt')
 
- ledger=ROOT/'state'/f'arknights-{base.game_day()}.operations.attempt.json'
+ ledger=ledger_path(stage)
 
  if Path(base.read_json(ledger)['run_dir']).resolve()!=folder:raise RuntimeError('Attempt binding mismatch')
 
@@ -116,10 +136,14 @@ def resume_check(summary,require_complete=False):
 
   else:raise RuntimeError('Running/submitting/unknown or non-prefix completion: never replay')
 
- if require_complete:
+ if require_reward_review:
+  if pending or completed!=len(plan) or plan[-1]['type']!='Award' or record.get('status') not in ('automation_completed_unverified','visual_verified','verified','verified_closed'):
+   raise RuntimeError('Award callback chain has not been verified')
+ elif require_complete:
 
   if pending or completed!=len(plan) or record.get('daily_reward_verified') is not True or record.get('status') not in ('automation_completed_unverified','visual_verified','verified','verified_closed'):raise RuntimeError('Not fully completed and visually verified')
 
+  if c.get('reward_review_policy')==REWARD_REVIEW_POLICY:validated_final_review(record,folder)
  elif not pending:raise RuntimeError('Nothing to resume')
 
  return record,c,plan,completed
@@ -192,9 +216,13 @@ def execute_child(argv,log,timeout,on_pid):
 
 
 
-def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None):
+def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None):
 
- c=base.load_config(config);plan=make_plan(c)
+ c=base.load_config(config)
+ from ark_recruit_refill import read_policy
+ c.update(reward_review_policy=REWARD_REVIEW_POLICY,operations_stage=stage_name,
+          recruitment_policy=read_policy())
+ plan=make_plan(c)
 
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
@@ -210,11 +238,11 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None)
 
   if resume:
 
-   record,c,plan,start=resume_check(resume);folder=Path(resume).resolve().parent;cfg=folder/'config.json';ledger=ROOT/'state'/f'arknights-{base.game_day()}.operations.attempt.json'
+   record,c,plan,start=resume_check(resume,stage=stage_name);folder=Path(resume).resolve().parent;cfg=folder/'config.json';ledger=ledger_path(stage_name)
 
   else:
 
-   ledger=guard();start=0
+   ledger=guard(stage_name);start=0
 
    folder=ROOT/'runs'/('ark-operations-v2-'+base.dt.datetime.now(base.TZ).strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]);folder.mkdir(parents=True)
 
@@ -222,7 +250,7 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None)
 
    primary=ROOT/'state'/f'arknights-{base.game_day()}.json'
 
-   record={'schema':2,'game':'arknights','day':base.game_day(),'status':'planned','run_dir':str(folder),'plan_version':'approved-ark-operations-v2','config_sha256':evidence.sha(cfg),'tasks':[],'daily_reward_verified':False,'primary_receipt':str(primary),'primary_sha256':evidence.sha(primary) if primary.exists() else None}
+   record={'schema':2,'game':'arknights','day':base.game_day(),'stage':stage_name,'status':'planned','run_dir':str(folder),'plan_version':'approved-ark-operations-v2','config_sha256':evidence.sha(cfg),'tasks':[],'daily_reward_verified':False,'primary_receipt':str(primary),'primary_sha256':evidence.sha(primary) if primary.exists() else None}
 
    for i,task in enumerate(plan):
 
@@ -318,9 +346,68 @@ def bound_worker(config,taskfile,directory):
 
 
 
+def validated_final_review(record,folder):
+    review=record.get('final_reward_review')
+    if not isinstance(review,dict) or set(review)!=set(FINAL_REWARD_SCREENS):
+        raise RuntimeError('Daily, weekly and mailbox visual review all required')
+    for name in FINAL_REWARD_SCREENS:
+        item=review[name]
+        path=folder/f'verified-{name}.png'
+        if (item.get('status')!='no_claimable_remaining' or not path.is_file()
+                or item.get('sha256')!=evidence.sha(path)):
+            raise RuntimeError('Final reward review proof missing or changed: '+name)
+    if len({item['sha256'] for item in review.values()})!=len(FINAL_REWARD_SCREENS):
+        raise RuntimeError('Final reward review requires three distinct screens')
+    return review
+
+
+def record_final_review(summary,stage,paths):
+    if stage not in (None,'final-awards'):
+        raise RuntimeError('Final reward review requires the Award run')
+    with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
+        stop_check()
+        path,record=bound_summary(summary,stage)
+        saved,config,plan,_=resume_check(path,stage=stage,require_reward_review=True)
+        if config.get('reward_review_policy')!=REWARD_REVIEW_POLICY:
+            raise RuntimeError('Award run did not enable the full reward scope')
+        folder=path.parent
+        if 'final_reward_review' in saved:
+            return validated_final_review(saved,folder)
+        award_frame=folder/f'{len(plan)-1}-Award'/'after.png'
+        if not award_frame.is_file():
+            raise RuntimeError('Post-Award capture missing')
+        completed_mtime=award_frame.stat().st_mtime
+        proofs={}
+        for name in FINAL_REWARD_SCREENS:
+            proof=home_proof(paths[name])
+            if proof['mtime']<completed_mtime:
+                raise RuntimeError('Visual review must follow the Award run: '+name)
+            data=Path(proof['path']).read_bytes()
+            if hashlib.sha256(data).hexdigest()!=proof['sha256']:
+                raise RuntimeError('Review screenshot changed during upload')
+            proofs[name]=(proof,data)
+        if len({p['sha256'] for p,_ in proofs.values()})!=len(FINAL_REWARD_SCREENS):
+            raise RuntimeError('Final reward review requires three distinct screens')
+        if record['day']!=base.game_day():
+            raise RuntimeError('Game day changed during review')
+        review={}
+        for name,(proof,data) in proofs.items():
+            with (folder/f'verified-{name}.png').open('xb') as out:out.write(data)
+            review[name]={'status':'no_claimable_remaining','sha256':proof['sha256'],
+                          'reviewed_at':proof['reviewed_at']}
+        record.update(final_reward_review=review,daily_reward_verified=True,
+                      status='visual_verified')
+        base.atomic_json(path,record)
+        return validated_final_review(record,folder)
+
+
 def main():
 
- p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume');a=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume')
+ p.add_argument('--stage',choices=STAGES)
+ p.add_argument('--record-final-review',action='store_true',help='Operator attests daily, weekly and mail screens show no claimable rewards')
+ for name in FINAL_REWARD_SCREENS:p.add_argument(f'--{name}-evidence')
+ a=p.parse_args()
 
  try:
 
@@ -333,15 +420,20 @@ def main():
 
    return bound_worker(a.config,a.taskfile,a.directory)
 
+  if a.record_final_review:
+   if not a.summary:raise RuntimeError('--summary required')
+   paths={name:getattr(a,f'{name}_evidence') for name in FINAL_REWARD_SCREENS}
+   print(json.dumps(record_final_review(a.summary,a.stage,paths),ensure_ascii=False));return 0
   if a.verify_complete:
 
    if not a.summary:raise RuntimeError('--summary required')
 
-   resume_check(a.summary,require_complete=True);print(json.dumps({'verified_complete':True,'day':base.game_day()}));return 0
+   resume_check(a.summary,require_complete=True,stage=a.stage)
+   print(json.dumps({'verified_complete':True,'day':base.game_day(),'scope':a.stage or 'operations'}));return 0
 
-  if a.status:print(json.dumps(status(a.summary),ensure_ascii=False));return 0
+  if a.status:print(json.dumps(status(a.summary,a.stage),ensure_ascii=False));return 0
 
-  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence);print(json.dumps(out,ensure_ascii=False));return code
+  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage);print(json.dumps(out,ensure_ascii=False));return code
 
  except Exception as e:print(json.dumps({'status':'blocked','error':str(e)},ensure_ascii=False));return 2
 

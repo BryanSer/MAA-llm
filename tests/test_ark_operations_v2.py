@@ -10,12 +10,12 @@ class OpsTests(unittest.TestCase):
  def tearDown(self):self.p.stop();self.tmp.cleanup()
  def test_safe_tasks(self):
   plan=a.make_plan(self.c);self.assertEqual([t['type'] for t in plan],['Recruit','Infrast','Mall','Award']);r,i,m,award=[t['params'] for t in plan]
-  self.assertEqual(r['times'],4);self.assertTrue(r['refresh']);self.assertTrue(r['expedite']);self.assertEqual(r['recruitment_time'],{'3':540,'4':540});self.assertEqual(len(r['preserve_tags']),3)
+  self.assertEqual(r['times'],4);self.assertTrue(r['refresh']);self.assertFalse(r['expedite']);self.assertEqual(r['recruitment_time'],{'3':540,'4':540,'5':540});self.assertEqual(len(r['preserve_tags']),1)
   self.assertEqual(i['mode'],0);self.assertEqual(i['drones'],'Money');self.assertFalse(i['replenish']);self.assertFalse(i['reception_send_clue']);self.assertFalse(i['reception_clue_exchange']);self.assertFalse(set(i['facility'])&{'Training','Processing','AssistantChange'});self.assertFalse(m['force_shopping_if_credit_full']);self.assertEqual(len(m['blacklist']),3)
- def test_award_only_claims_daily_no_battle(self):
-  plan=a.make_plan(self.c);award=plan[-1];self.assertEqual(award['type'],'Award');self.assertTrue(award['params']['award']);self.assertFalse(any(v for k,v in award['params'].items() if k!='award'));self.assertNotIn('Fight',[t['type'] for t in plan])
+ def test_award_checks_daily_weekly_mail_without_other_claims(self):
+  plan=a.make_plan(self.c);award=plan[-1];self.assertEqual(award['type'],'Award');self.assertTrue(award['params']['award']);self.assertTrue(award['params']['mail']);self.assertFalse(any(v for k,v in award['params'].items() if k not in ('award','mail')));self.assertNotIn('Fight',[t['type'] for t in plan])
  def test_recruit_selection_vs_confirmation(self):
-  r=a.make_plan(self.c)[0]['params'];self.assertEqual(r['select'],[4]);self.assertEqual(r['confirm'],[3,4]);self.assertEqual(r['recruitment_time']['3'],540);self.assertFalse(r['force_refresh'])
+  r=a.make_plan(self.c)[0]['params'];self.assertEqual(r['select'],[4,5]);self.assertEqual(r['confirm'],[3,4,5]);self.assertEqual(r['recruitment_time']['3'],540);self.assertFalse(r['force_refresh'])
  def test_plan_does_not_preflight(self):
   with patch.object(a.base,'preflight',side_effect=AssertionError('No game')):out,code=a.run(self.cfg)
   self.assertEqual(code,0);self.assertEqual(out['mode'],'plan_only')
@@ -39,7 +39,7 @@ class OpsTests(unittest.TestCase):
  def test_bad_policy_rejected(self):
   self.c['supplement_policy']='other'
   with self.assertRaises(ValueError):a.make_plan(self.c)
- def fake(self,failed=False):
+ def fake(self,failed=False,stage=None):
   old=self.root/'state'/f'arknights-{a.base.game_day()}.json';old.write_text('old primary')
   def shot(c,p):Path(p).write_bytes(b'png')
   def worker(argv,log,timeout,on_pid):
@@ -49,7 +49,7 @@ class OpsTests(unittest.TestCase):
    (folder/'events.jsonl').write_text('\n'.join(json.dumps(x) for x in events))
    if not failed:a.base.atomic_json(folder/'worker-state.json',{'status':'complete','evidence':a.evidence.validate(folder,cfg,task,self.c['expected_version'])})
    return 2 if failed else 0
-  with patch.object(a.base,'preflight'),patch.object(a.base,'screenshot',side_effect=shot),patch.object(a,'execute_child',side_effect=worker):out,code=a.run(self.cfg,True,True,home_evidence=self.png)
+  with patch.object(a.base,'preflight'),patch.object(a.base,'screenshot',side_effect=shot),patch.object(a,'execute_child',side_effect=worker):out,code=a.run(self.cfg,True,True,home_evidence=self.png,stage_name=stage)
   self.assertEqual(old.read_text(),'old primary');return out,code
  def test_mock_success_preserves_primary_unverified(self):
   out,code=self.fake();self.assertEqual(code,0);self.assertEqual(out['status'],'automation_completed_unverified');self.assertFalse(out['daily_reward_verified'])
@@ -111,6 +111,8 @@ class OpsTests(unittest.TestCase):
   out,_=self.fake();path=Path(out['run_dir'])/'summary.json'
   with self.assertRaises(RuntimeError):a.resume_check(path,require_complete=True)
   out['daily_reward_verified']=True;a.base.atomic_json(path,out)
+  with self.assertRaisesRegex(RuntimeError,'mailbox'):a.resume_check(path,require_complete=True)
+  a.record_final_review(path,None,self.review_pngs())
   self.assertEqual(a.resume_check(path,require_complete=True)[3],4)
   (path.parent/'3-Award/result.json').write_text('{"ok":true}')
   with self.assertRaises(ValueError):a.resume_check(path,require_complete=True)
@@ -138,5 +140,60 @@ class OpsTests(unittest.TestCase):
   previous=Path(resumed['recovery_history'][-1]['path'])
   self.assertEqual(a.base.read_json(previous)['error'],'old screenshot failure')
   self.assertEqual(a.evidence.sha(previous),resumed['recovery_history'][-1]['sha256'])
+
+
+ def review_pngs(self):
+  result={}
+  for name in a.FINAL_REWARD_SCREENS:
+   path=self.root/(name+'.png')
+   path.write_bytes(self.png.read_bytes()+name.encode())
+   result[name]=path
+  return result
+
+ def test_legacy_plan_is_unchanged_for_historical_results(self):
+  self.c.pop('reward_review_policy')
+  plan=a.make_plan(self.c)
+  self.assertFalse(plan[-1]['params']['mail'])
+  self.assertTrue(plan[0]['params']['expedite'])
+  self.assertEqual(plan[0]['params']['select'],[4])
+
+ def test_standalone_plans_use_exact_native_scope(self):
+  for stage,kind in a.STAGES.items():
+   with self.subTest(stage=stage):
+    out,code=a.run(self.cfg,stage_name=stage)
+    self.assertEqual(code,0)
+    self.assertEqual([t['type'] for t in out['tasks']],[kind])
+
+ def test_standalone_conflicts_with_batch_but_not_other_stages(self):
+  a.guard('recruit').write_text('{}')
+  with self.assertRaises(RuntimeError):a.guard('recruit')
+  with self.assertRaises(RuntimeError):a.guard()
+  self.assertEqual(a.guard('infrast'),a.ledger_path('infrast'))
+
+ def test_batch_conflicts_with_standalone_stages(self):
+  a.guard().write_text('{}')
+  with self.assertRaises(RuntimeError):a.guard('final-awards')
+
+ def test_standalone_award_review_requires_distinct_fresh_post_award_screens(self):
+  out,code=self.fake(stage='final-awards')
+  self.assertEqual(code,0)
+  path=Path(out['run_dir'])/'summary.json'
+  self.assertEqual(a.status(stage='final-awards')['status'],'automation_completed_unverified')
+  pngs=self.review_pngs()
+  with self.assertRaisesRegex(RuntimeError,'distinct'):
+   a.record_final_review(path,'final-awards',dict(pngs,weekly=pngs['daily']))
+  import os,time
+  past=time.time()-60
+  os.utime(pngs['weekly'],(past,past))
+  with self.assertRaisesRegex(RuntimeError,'follow the Award run'):
+   a.record_final_review(path,'final-awards',pngs)
+  pngs=self.review_pngs()
+  review=a.record_final_review(path,'final-awards',pngs)
+  self.assertEqual(set(review),set(a.FINAL_REWARD_SCREENS))
+  self.assertTrue(a.status(stage='final-awards')['daily_reward_verified'])
+  self.assertEqual(a.resume_check(path,require_complete=True,stage='final-awards')[3],1)
+  (path.parent/'verified-weekly.png').write_bytes(b'tampered')
+  with self.assertRaisesRegex(RuntimeError,'changed: weekly'):
+   a.resume_check(path,require_complete=True,stage='final-awards')
 
 if __name__=='__main__':unittest.main()

@@ -40,7 +40,11 @@ ITEMS = {
         "credit": ("operations_v2 recruitment_priority blacklist_respected no_forced_purchase",
                    "credit_delta_verified selected_items_verified"),
         "friend-visit": ("existing_friend_only no_social_changes", "friend_visit_verified"),
+        "mail": ("mailbox_free_attachments_only", "mailbox_no_claimable_attachments"),
+        "recruit-ready-hire": ("completed_candidates_only no_expedite_no_cancellation",
+                               "no_completed_candidate_left"),
         "daily-rewards": ("daily_award_only no_originite", "daily_progress_and_claims_verified"),
+        "weekly-rewards": ("weekly_award_only no_originite", "weekly_progress_and_claims_verified"),
         "close": ("configured_guest_app_only relevant_maa_worker_only", "guest_package_stopped helper_absent"),
     },
     "gf2": {

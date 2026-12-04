@@ -62,6 +62,53 @@ class RefillTests(unittest.TestCase):
             with self.subTest(tags=tags, permits=permits), self.assertRaises(r.Blocked):
                 self.decide(tags, permits)
 
+    def test_refresh_only_when_below_four_and_current_free_attempt_exists(self):
+        plain = ["重装干员", "防护", "医疗干员", "治疗", r.ROBOT]
+        for count in (0, None):
+            self.assertEqual(r.decide(plain, 4, self.pool, r.POLICY, refresh_count=count)["action"], "start")
+        result = r.decide(plain, 4, self.pool, r.POLICY, refresh_count=3)
+        self.assertEqual(result["action"], "refresh-once-and-review")
+        self.assertEqual(result["refresh_cost"], 1)
+        self.assertNotIn("selected_tags", result)
+        self.assertEqual(r.decide(plain, 0, self.pool, r.POLICY, refresh_count=3)["action"], "hold-no-permit")
+        self.assertEqual(r.decide(self.tags, 4, self.pool, r.POLICY, refresh_count=3)["action"], "start")
+        self.assertEqual(r.decide(self.tags[:-1] + [r.TOP], 4, self.pool, r.POLICY, refresh_count=3)["action"],
+                         "hold-six-star")
+        with self.assertRaises(r.Blocked):
+            r.decide(plain, 4, self.pool, r.POLICY, refresh_count=True)
+
+    def test_hire_every_ready_slot_before_any_selection(self):
+        self.assertEqual(r.next_slots(["running", "running", "candidate_ready", "candidate_ready"]),
+                         {"phase": "hire", "slots": [3, 4]})
+        self.assertEqual(r.next_slots(["empty", "running", "locked", "candidate_ready"]),
+                         {"phase": "hire", "slots": [4]})
+        self.assertEqual(r.next_slots(["running", "running", "empty", "empty"]),
+                         {"phase": "refill", "slots": [3, 4]})
+        self.assertEqual(r.next_slots(["running"] * 4), {"phase": "no_work", "slots": []})
+        for invalid in (["running"] * 3, ["running"] * 3 + ["unknown"]):
+            with self.assertRaises(r.Blocked):
+                r.next_slots(invalid)
+
+    def test_six_star_hold_is_slot_local(self):
+        self.assertEqual(r.next_slots(["six_star_hold", "empty", "running", "candidate_ready"]),
+                         {"phase": "hire", "slots": [4]})
+        self.assertEqual(r.next_slots(["six_star_hold", "empty", "running", "empty"]),
+                         {"phase": "refill", "slots": [2, 4]})
+        self.assertEqual(r.next_slots(["six_star_hold", "running", "running", "running"]),
+                         {"phase": "no_work", "slots": []})
+
+    def test_maa_uses_hire_and_refill_without_expedite_or_six(self):
+        task = r.maa_recruit_task()
+        self.assertEqual(task["type"], "Recruit")
+        self.assertEqual(task["params"], {
+            "select": [4, 5], "confirm": [3, 4, 5], "times": 4, "refresh": True,
+            "force_refresh": False, "expedite": False, "set_time": True,
+            "recruitment_time": {"3": 540, "4": 540, "5": 540}, "preserve_tags": [r.TOP],
+            "report_to_penguin": False, "report_to_yituliu": False, "server": "CN",
+        })
+        with self.assertRaises(r.Blocked):
+            r.maa_recruit_task({**r.POLICY, "expedite": True})
+
     def test_rejects_stale_or_wrong_pool(self):
         self.raw["operators"][0]["name"] = "旧表"
         self.path.write_text(json.dumps(self.raw, ensure_ascii=False), encoding="utf8")
@@ -105,3 +152,7 @@ class RefillTests(unittest.TestCase):
                "--permits", "4", "--tags", *self.tags]
         output = subprocess.check_output(cmd, encoding="utf8", env={**os.environ, "PYTHONUTF8": "1"})
         self.assertEqual(json.loads(output), self.decide())
+        result = subprocess.check_output(
+            cmd[:2] + ["--slot-states", "running", "running", "candidate_ready", "candidate_ready"],
+            encoding="utf8", env={**os.environ, "PYTHONUTF8": "1"})
+        self.assertEqual(json.loads(result), {"phase": "hire", "slots": [3, 4]})
