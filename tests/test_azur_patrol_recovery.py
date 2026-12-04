@@ -4,13 +4,14 @@ import sys
 import tempfile
 from types import ModuleType
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import azur_workflow
 from azur.rare import Refresh, open_formation
 from azur.session import Watch, connect
 from azur.state import patrol_status, read, stops
+from azur.takeoff import mount_card, recover, select_flying_mount
 from azur.world import search_lanes
 from azur_cloud import InputPaused, ScreenTimeout, check_input_pause
 from azur_flight_scan import Patrol, ScanRoute, SCENES
@@ -19,6 +20,99 @@ from runner import atomic_json
 
 
 class PatrolRecoveryTests(unittest.TestCase):
+    def test_masked_portrait_tracks_a_moved_slot_but_rejects_duplicates(self):
+        try:
+            import cv2
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("mount portrait image dependencies unavailable")
+        pixels = np.random.default_rng(43).integers(0, 255, (28, 30, 3), dtype=np.uint8)
+        portrait = Image.fromarray(pixels).convert("RGBA")
+        screen = Image.new("RGB", (1280, 720), (120, 130, 140))
+        screen.paste(portrait, (744, 211))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "portrait.png"
+            portrait.save(path)
+            self.assertEqual(mount_card(screen, path), (1, (1138, 338)))
+            screen.paste(portrait, (625, 157))
+            self.assertIsNone(mount_card(screen, path))
+
+    def test_selects_only_the_same_named_portrait_on_fresh_wheel_frames(self):
+        client = Mock()
+        client.backend.hold_keys.return_value = True
+        client.wait.side_effect = ["first", "flying"]
+        client.frame.return_value = "second"
+        record = Mock()
+        with patch("azur.takeoff.mount_mode", return_value="on_foot"), \
+                patch("azur.takeoff.mount_wheel", return_value=True), \
+                patch("azur.takeoff.mount_card", side_effect=[(2, (92, 332)), (2, (94, 330))]):
+            self.assertEqual(select_flying_mount(client,"field","template",record), "flying")
+        client.click.assert_called_once_with((94, 330))
+        record.assert_called_once_with({"phase":"configured_mount_selected","mount":"森彩林蝶","slot":3})
+
+    def test_rejects_mount_slot_that_changes_before_click(self):
+        client = Mock()
+        client.backend.hold_keys.return_value = True
+        with patch("azur.takeoff.mount_mode", return_value="grounded_mount"), \
+                patch("azur.takeoff.mount_wheel", return_value=True), \
+                patch("azur.takeoff.mount_card", side_effect=[(1, (100, 200)), (4, (100, 200))]):
+            with self.assertRaisesRegex(RuntimeError, "森彩林蝶"):
+                select_flying_mount(client,"field","template",Mock())
+        client.click.assert_not_called()
+
+    def test_clearance_retries_from_a_different_direction_and_stops_on_flight(self):
+        client, atlas = Mock(), Mock()
+        client.backend.hold_keys.return_value = True
+        client.frame.return_value = "grounded_mount"
+        client.wait.side_effect = [ScreenTimeout("no flight"), "grounded_mount", "flying"]
+        events = []
+        with patch("azur.takeoff.mount_mode", side_effect=lambda f: f), \
+                patch("azur.takeoff.random.sample", return_value=["a", "w", "s", "d"]), \
+                patch("azur.takeoff.minimap_translation", return_value=([3, 4], 10)), \
+                patch("azur.takeoff.travel") as travel:
+            self.assertEqual(recover(client, atlas, "grounded_mount", events.append), "flying")
+        self.assertEqual([c.args[0] for c in client.backend.hold_keys.call_args_list],
+                         [["space"], ["a"], ["space"]])
+        self.assertEqual(events[1]["minimap_shift_px"], 5)
+        travel.assert_not_called()
+
+    def test_grounded_failures_use_one_alternate_teleport_then_verify_flight(self):
+        client, atlas = Mock(), Mock()
+        client.backend.hold_keys.return_value = True
+        client.frame.return_value = "grounded_mount"
+        client.wait.side_effect = [ScreenTimeout("no flight")] + [
+            item for _ in range(4) for item in ("grounded_mount", ScreenTimeout("no flight"))
+        ] + ["flying"]
+        atlas.map = {"Id": "map", "Teleports": [
+            {"ArrivalMapId": "map", "Name": "origin", "LandingX": 1, "LandingY": 2},
+            {"ArrivalMapId": "map", "Name": "alternate", "LandingX": 101, "LandingY": 102},
+        ]}
+        with patch("azur.takeoff.mount_mode", side_effect=lambda f: f), \
+                patch("azur.takeoff.minimap_translation", return_value=None), \
+                patch("azur.takeoff.position", return_value=([1, 2], 9)), \
+                patch("azur.takeoff.field", return_value="grounded_mount"), \
+                patch("azur.takeoff.travel", return_value={"node":"alternate","position":[101,102]}) as travel:
+            self.assertEqual(recover(client, atlas, "grounded_mount", lambda _: None), "flying")
+        travel.assert_called_once_with(client, atlas, [1, 2], exclude="origin")
+        client.watch.fix.assert_called_once_with(atlas, [101,102])
+        moves = [c.args[0][0] for c in client.backend.hold_keys.call_args_list if c.args[0] != ["space"]]
+        self.assertCountEqual(moves, ("w", "a", "s", "d"))
+
+    def test_takeoff_never_recovers_past_stop_or_unsafe_hud(self):
+        client, atlas = Mock(), Mock()
+        with patch("azur.takeoff.mount_mode", return_value="unsafe"), patch("azur.takeoff.travel") as travel:
+            with self.assertRaisesRegex(RuntimeError, "no blind movement"):
+                recover(client, atlas, "modal")
+        travel.assert_not_called()
+        client.backend.hold_keys.assert_not_called()
+        client.key.assert_not_called()
+        with patch("azur.takeoff.mount_mode", return_value="grounded_mount"):
+            client.check.side_effect = InputPaused("operator_takeover")
+            with self.assertRaises(InputPaused):
+                recover(client, atlas, "ground")
+        client.backend.hold_keys.assert_not_called()
+
     def test_slow_teleport_observes_without_resubmitting(self):
         client = Mock()
         node = {"Name": "城邦·简易节点", "LandingX": 100, "LandingY": 200, "ArrivalRadius": 15}
@@ -147,7 +241,8 @@ class PatrolRecoveryTests(unittest.TestCase):
             self.assertEqual(len(list((root/"runs/azur/rare/101000").glob("*.json"))), 2)
             destination = (report["target"]["x"], report["target"]["y"])
             travel.assert_called_with(client, atlas, destination)
-            prepare.assert_called_with(client, atlas, landing=travel.return_value, destination=destination)
+        prepare.assert_called_with(client, atlas, landing=travel.return_value, destination=destination,
+                                   record_takeoff=ANY)
 
     def test_start_preview_and_stop_do_not_launch_or_import_the_sdk(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MAA_RUNTIME_ROOT=tmp):

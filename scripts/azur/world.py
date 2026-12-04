@@ -214,7 +214,12 @@ def search_lanes(client, atlas, limit):
             client.watch.atlas = atlas
         attempt.update(phase="formation", landing=landing)
         atomic_json(receipt, attempt)
-        refresh = Refresh(client, atlas, landing=landing, destination=destination)
+        def record_takeoff(event):
+            attempt.setdefault("takeoff", []).append(event)
+            atomic_json(receipt, attempt)
+
+        refresh = Refresh(client, atlas, landing=landing, destination=destination,
+                          record_takeoff=record_takeoff)
         try:
             loc, _ = position(client, atlas)
             client.watch.fix(atlas, loc)

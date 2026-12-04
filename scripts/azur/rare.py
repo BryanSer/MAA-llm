@@ -5,8 +5,10 @@ import time
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words, world
 from azur_flight_scan import Patrol, SWITCH_SECONDS
 from azur_flight_trial import roster_list_proof
-from azur_navigation import position, rise, travel
+from azur_navigation import position, travel
 from .assets import ok_module
+from .takeoff import recover
+from project_paths import runtime_root
 
 
 def open_formation(client, atlas, landing=None, destination=None):
@@ -75,7 +77,7 @@ def verify_pair(client, atlas, landing=None, destination=None):
 
 
 class Refresh:
-    def __init__(self, client, atlas, landing=None, destination=None):
+    def __init__(self, client, atlas, landing=None, destination=None, record_takeoff=output):
         self.read_hud = ok_module("team_portraits").read_team_hud
         self.client = client
         self.confirmed_switches = 0
@@ -99,8 +101,9 @@ class Refresh:
                 return hp is not None and len(readings) >= 2 and readings[-2] == hp
             frame = client.wait(settled_health, description=f"stable health reading for leader {slot}")
             self.hp_by_slot[slot] = readings[-1]
-        if not observed_hud(frame)["is_flying"] and not rise(client, frame):
-            raise RuntimeError("Flying mount could not be verified")
+        template = runtime_root() / "config" / "azur" / "rare-flight-mount.png"
+        recover(client, atlas, frame, record=record_takeoff,
+                template=template if template.is_file() else None)
         self.patrol = Patrol(time.monotonic()+SWITCH_SECONDS)
         output({"rare_preflight": "verified", "distinct_hp_readouts": None not in self.hp_by_slot.values()
                 and len(set(self.hp_by_slot.values())) == 2})
