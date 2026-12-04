@@ -35,7 +35,6 @@ class Watch:
         self.last_fix = {"map": atlas.map["Id"], "atlas_xy": list(map(float, xy)), "time": timestamp()}
 
     def observe(self, frame, release, pause):
-        import numpy as np
         if self.latched:
             raise Sighting("Rare candidate already latched")
         if self.verify_patrol_area:
@@ -43,6 +42,7 @@ class Watch:
             fix = self.last_fix
             if not fix or excluded(fix["map"], fix["atlas_xy"]):
                 return
+        import numpy as np
         hit = self.detector.find(np.asarray(frame.convert("RGB")))
         if hit is None:
             return
