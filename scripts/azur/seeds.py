@@ -67,50 +67,65 @@ def enter_shop(client):
         # Re-enter to discard any previously selected basket before spending.
         client.key("esc")
         frame = client.wait(lambda im: not shop_open(im))
-    atlas = home_atlas()
-    locate = lambda im: minimap_position(atlas, im, near=None)
-    if locate(frame) is None:
-        if not world(frame):
-            raise RuntimeError("World HUD or localized home island required")
-        client.key("h")
-        dialog = client.wait(is_confirm_dialog)
-        rows = texts(dialog, (350, 270, 1580, 810))
-        confirm = exact(rows, "确认", "确定")
-        if not confirm or not any("家园" in t for t, _ in rows):
-            raise RuntimeError("Home entry confirmation unreadable")
-        client.click(confirm)
-        frame = client.wait(locate, timeout=35, description="home island minimap")
-    # Public home marker 701301 (栗栗种子铺); world and atlas coordinates differ.
-    target = (4061.1, 3284.6)
-    closest = math.inf
-    stalls = 0
-    while True:
-        fix = locate(frame)
-        if fix is None:
-            raise RuntimeError("Home minimap localization lost")
-        xy = fix[0]
-        distance = math.dist(xy, target)
-        if distance < 85:
-            prompt = read_interact_prompt(frame)
-            named = any(s in prompt["primary"] for s in ("栗栗", "种子铺"))
-            if not named and prompt["primary"] in ("交谈", "对话"):
-                named = bool(exact(texts(frame, (520, 180, 1430, 700)), "栗栗花"))
-            if prompt["has_interact_f"] and named:
-                client.key("f")
-                break
-        heading = estimate_player_heading(frame)
-        if heading is None or stalls >= 4:
-            raise RuntimeError("Seed merchant approach blocked or prompt unreadable")
-        bearing = math.degrees(math.atan2(target[0]-xy[0], xy[1]-target[1]))
-        delta = (bearing-heading+180) % 360-180
-        if abs(delta) > 8 and not client.backend.turn_camera(round(delta*5.8), 0, gw=client.window):
-            raise RuntimeError("Home camera turn failed")
-        if not client.backend.hold_keys(["w"], min(0.65, max(0.12, distance/290)), gw=client.window):
-            raise RuntimeError("Home movement failed")
-        stalls = 0 if closest-distance > 4 else stalls+1
-        closest = min(closest, distance)
-        time.sleep(0.35)
-        frame = client.frame()
+    prompt = read_interact_prompt(frame)
+    known_seed_merchant = (prompt["has_interact_f"] and (
+        any(s in prompt["primary"] for s in ("栗栗", "种子铺"))
+        or (prompt["primary"] in ("交谈", "对话")
+            and exact(texts(frame, (300, 180, 1500, 800)), "栗栗花", "栗栗花小铺"))))
+    if known_seed_merchant:
+        # The on-screen NPC and real F prompt are a stronger near-field anchor
+        # than the atlas, which can miss a minimap from this corner of the yard.
+        client.key("f")
+    else:
+        atlas = home_atlas()
+        locate = lambda im: minimap_position(atlas, im, near=None)
+        if locate(frame) is None:
+            if not world(frame):
+                raise RuntimeError("World HUD or localized home island required")
+            client.key("h")
+            dialog = client.wait(is_confirm_dialog)
+            rows = texts(dialog, (350, 270, 1580, 810))
+            confirm = exact(rows, "确认", "确定")
+            if not confirm or not any("家园" in t for t, _ in rows):
+                raise RuntimeError("Home entry confirmation unreadable")
+            client.click(confirm)
+            frame = client.wait(locate, timeout=35, description="home island minimap")
+        # Public home marker 701301 (栗栗种子铺); world and atlas coordinates differ.
+        target = (4061.1, 3284.6)
+        closest = math.inf
+        stalls = 0
+        while True:
+            fix = locate(frame)
+            if fix is None:
+                # A quick step can drop a partially decoded cloudy minimap frame.
+                # Read only until it resolves; do not walk using a stale position.
+                frame = client.wait(locate, timeout=7, description="home minimap position before movement")
+                fix = locate(frame)
+                if fix is None:
+                    raise RuntimeError("Home minimap localization lost")
+            xy = fix[0]
+            distance = math.dist(xy, target)
+            if distance < 85:
+                prompt = read_interact_prompt(frame)
+                named = any(s in prompt["primary"] for s in ("栗栗", "种子铺"))
+                if not named and prompt["primary"] in ("交谈", "对话"):
+                    named = bool(exact(texts(frame, (520, 180, 1430, 700)), "栗栗花"))
+                if prompt["has_interact_f"] and named:
+                    client.key("f")
+                    break
+            heading = estimate_player_heading(frame)
+            if heading is None or stalls >= 4:
+                raise RuntimeError("Seed merchant approach blocked or prompt unreadable")
+            bearing = math.degrees(math.atan2(target[0]-xy[0], xy[1]-target[1]))
+            delta = (bearing-heading+180) % 360-180
+            if abs(delta) > 8 and not client.backend.turn_camera(round(delta*5.8), 0, gw=client.window):
+                raise RuntimeError("Home camera turn failed")
+            if not client.backend.hold_keys(["w"], min(0.65, max(0.12, distance/290)), gw=client.window):
+                raise RuntimeError("Home movement failed")
+            stalls = 0 if closest-distance > 4 else stalls+1
+            closest = min(closest, distance)
+            time.sleep(0.35)
+            frame = client.frame()
     def option(im):
         return exact(texts(im, (920, 390, 1870, 940)), "栗栗花小铺", "购买种子", "打开商店", "商店")
     frame = client.wait(lambda im: shop_open(im) or option(im), description="seed merchant")
@@ -276,8 +291,12 @@ def buy_seeds(client, journal):
     result = journal.save("home-shop", status="partial" if missing or unread else "scanned",
                           purchases=results, unaffordable=missing, unread_cards=unread, pages=len(pages))
     client.key("esc")
-    client.wait(lambda im: minimap_position(home_atlas(), im, near=None), description="home island after shopping")
-    from azp.world_ops import exit_home_ranch
-    if not exit_home_ranch()["ok"]:
-        raise RuntimeError("Seed receipts saved; return to the world was not confirmed")
+    from .daily_tasks import daily_field
+    after=client.wait(daily_field,timeout=12,description="live field after shopping")
+    if not world(after):
+        from azp.world_ops import exit_home_ranch
+        leaving=exit_home_ranch()
+        if not leaving["ok"]:
+            # A delayed outdoor HUD is not permission to submit another exit.
+            client.wait(world,timeout=12,description="outdoor HUD after the first home exit")
     return result

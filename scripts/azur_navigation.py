@@ -369,17 +369,37 @@ def nearest_symbol(frame, transform, offset, anchor):
     return near[0]
 
 
+def grounded_mount(frame, hud):
+    if (not hud["in_world_hud"] or hud["is_flying"] or hud["loading"] or hud["confirm_dialog"]
+            or hud["in_combat"] or hud["hazard_vignette"]):
+        return False
+    hints = "".join(item["text"] for item in words(frame,(1535,540,1897,871))).replace(" ","")
+    jump = any(item["text"].strip().lower()=="space" for item in words(frame,(1500,1007,1770,1078)))
+    return "退出骑乘" in hints and "骑乘轮盘" in hints and jump
+
+
 def rise(client, im):
     from azp import flight
 
-    state = flight.detect_mount_state(im, observed_hud(im))
-    if state == "on_foot":
+    def state(f):
+        hud = observed_hud(f)
+        mode = flight.detect_mount_state(f,hud)
+        return "grounded_mount" if mode=="unknown" and grounded_mount(f,hud) else mode
+    mode = state(im)
+    if mode == "on_foot":
         client.key("t")
-        im = client.wait(
-            lambda f: flight.detect_mount_state(f, observed_hud(f)) == "flying",
-            description="flying mount",
-        )
-    elif state != "flying":
+        im = client.wait(lambda f: state(f) in ("flying","grounded_mount"),
+                         description="mounted flight or verified ground mount")
+        mode = state(im)
+    if mode == "grounded_mount":
+        # Some selected flying mounts start on the ground. Ascend once in place,
+        # then require the airborne HUD instead of repeating the mount toggle.
+        client.check()
+        if not client.backend.hold_keys(["space"],1.0,gw=client.window):
+            return False
+        im = client.wait(lambda f: state(f)=="flying",description="airborne mount after a single takeoff")
+        return bool(im)
+    if mode != "flying":
         return False
     client.check()
     return client.backend.hold_keys(["space"], 1.2, gw=client.window)

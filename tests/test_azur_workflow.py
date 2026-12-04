@@ -16,6 +16,103 @@ from azur.daily_tasks import free_gift
 
 
 class AzurWorkflowTest(unittest.TestCase):
+    def test_default_daily_work_orders_final_reward_checks_after_every_job(self):
+        order = []
+        def step(name):
+            def run(*args):
+                order.append(name)
+                return {"status":"verified"}
+            return run
+        with patch.object(azur_workflow,"Journal",return_value=Mock(rows={})), \
+             patch("azur.daily_tasks.harvest",side_effect=step("harvest")), \
+             patch("azur.home_crops.crop_harvest",side_effect=step("home-crop-harvest")), \
+             patch("azur.daily_tasks.free_gift",side_effect=step("free-gift")), \
+             patch("azur.seeds.buy_seeds",side_effect=step("home-shop")), \
+             patch("azur.home_crops.refill_seeds",side_effect=step("home-refill-seeds")), \
+             patch("azur.home_food.cook_bobo",side_effect=step("home-cook-bobo")), \
+             patch("azur.home_food.fill_bobo_trough",side_effect=step("home-feed-bobo")), \
+             patch("azur.daily_tasks.activity",side_effect=lambda c,j,k:step(k)()):
+            out = azur_workflow.run_daily(Mock(), DAILY)
+        self.assertEqual(order,["harvest","home-crop-harvest","free-gift","home-shop","home-refill-seeds",
+                                "home-cook-bobo","home-feed-bobo","daily-activity","weekly-activity"])
+        self.assertEqual(list(out),order)
+        self.assertEqual(azur_workflow.main(["daily"])[0]["stages"],order)
+        self.assertEqual(azur_workflow.main(["daily","--stage","weekly-activity"])[0]["stages"],["weekly-activity"])
+
+    def test_reward_checks_continue_only_after_safe_failure(self):
+        for pending in (False,True):
+            ledger=Mock(rows={})
+            def fail(*args):
+                if pending:
+                    ledger.rows["seed/example"]={"status":"pending"}
+                raise RuntimeError("unavailable shop")
+            with self.subTest(pending=pending), patch.object(azur_workflow,"Journal",return_value=ledger), \
+                 patch("azur.daily_tasks.daily_field",return_value=True), \
+                 patch("azur.seeds.buy_seeds",side_effect=fail), \
+                 patch("azur.daily_tasks.activity",return_value={"status":"nothing_available"}) as activity:
+                result=azur_workflow.run_daily(Mock(),("home-shop","daily-activity","weekly-activity"))
+            self.assertEqual(result["home-shop"]["status"],"blocked")
+            self.assertEqual(activity.call_count,0 if pending else 2)
+            self.assertEqual(result["weekly-activity"]["status"],"skipped" if pending else "nothing_available")
+
+    def test_activity_chest_audit_separates_claimed_locked_and_unknown(self):
+        from azur.daily_tasks import activity_chest_review
+        centers=[100,300,500,700,900]
+        layout={"ChestCenters":centers,"ChestAlertSearch":{"X":100,"Y":100,"Width":40,"Height":25},
+                "ChestAlertOffset":{"X":0,"Y":0}}
+        def point(_, group, name, box):
+            if name=="chest-alert-week" and box[0]==100:
+                return (111,110)
+            if name=="chest-open-week" and box[0] in (243,643,843):
+                return (box[0]+57,972)
+            if name=="chest-locked" and box[0] in (443,843):
+                return (box[0]+57,972)
+        with patch("azur.daily_tasks.point",side_effect=point),patch("azur.daily_tasks.red_badge",return_value=True):
+            states, ready=activity_chest_review(Mock(),"week",layout)
+        self.assertEqual(list(states.values()),["claimable","claimed","locked","claimed","unknown"])
+        self.assertEqual(ready,{"chest-0":(111,110)})
+
+    def test_crop_refill_requires_exact_panel_unique_control_and_no_purchase(self):
+        from azur.home_crops import refill_view, refill_confirm
+        frame=Mock()
+        with patch("azur.home_crops.panel",return_value=False),patch("azur.home_crops.text",
+                return_value={"一键补充":[(50,50)]}):
+            self.assertEqual(refill_view(frame)["state"],"unknown")
+        with patch("azur.home_crops.panel",return_value=True),patch("azur.home_crops.text",
+                return_value={"一键补充作物种子":[(100,80)]}):
+            self.assertEqual(refill_view(frame),{"state":"ready","target":(100,80)})
+        with patch("azur.home_crops.panel",return_value=True),patch("azur.home_crops.text",
+                return_value={"一键补充":[(100,80)],"购买种子":[(40,50)]}):
+            self.assertEqual(refill_view(frame)["state"],"unknown")
+            self.assertIsNone(refill_confirm(frame))
+        with patch("azur.home_crops.text",return_value={"确认补充种子":[(50,30)],
+                "取消":[(60,90)],"确定":[(120,90)]}):
+            self.assertEqual(refill_confirm(frame),(120,90))
+
+    def test_warehouse_refill_deltas_ignore_normal_sowing_and_guard_item_identity(self):
+        from azur.home_crops import warehouse_increases
+        before,after=Mock(),Mock()
+        old={(0,0):220,(1,4):12,(1,5):67}
+        newer={(0,0):215,(1,4):259,(1,5):300}
+        with patch("azur.home_crops.warehouse",return_value=True), \
+             patch("azur.home_crops.warehouse_counts",return_value=newer), \
+             patch("azur.home_crops.matching_slot_icon",side_effect=lambda b,a,slot:slot!=(1,5)):
+            self.assertEqual(warehouse_increases(before,after,old),{"2:5":[12,259]})
+
+    def test_grounded_mount_takes_off_once_without_mount_toggle(self):
+        from types import SimpleNamespace
+        from azur_navigation import rise
+        mode = Mock(side_effect=lambda frame,hud:"flying" if frame=="air" else "unknown")
+        client=Mock()
+        client.backend.hold_keys.return_value=True
+        client.wait.side_effect=lambda predicate,**kw: "air" if predicate("air") else None
+        with patch.dict(sys.modules,azp=SimpleNamespace(flight=SimpleNamespace(detect_mount_state=mode))), \
+             patch("azur_navigation.observed_hud",return_value={}), \
+             patch("azur_navigation.grounded_mount",return_value=True):
+            self.assertTrue(rise(client,"ground"))
+            client.key.assert_not_called()
+            client.backend.hold_keys.assert_called_once_with(["space"],1.0,gw=client.window)
+
     def test_blank_preset_can_be_on_a_different_scroll_page(self):
         import importlib.util
         if not all(importlib.util.find_spec(lib) for lib in ("cv2", "numpy")):
@@ -65,6 +162,31 @@ class AzurWorkflowTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "STOP"), connect(True):
                 self.fail("connected")
             self.assertEqual(marker.read_text(), "existing pause")
+
+    def test_daily_opt_in_never_clears_the_exploration_stop(self):
+        from azur_cloud import InputPaused, check_input_pause
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, marker = stops(Path(tmp))
+            marker.parent.mkdir(parents=True)
+            scoped = "user-paused-azur-exploration-2026-12-01\n"
+            marker.write_text(scoped)
+            check_input_pause(shared, marker, allow_daily_under_exploration_pause=True)
+            self.assertEqual(marker.read_text(), scoped)
+            with self.assertRaisesRegex(InputPaused, "azur_STOP"):
+                check_input_pause(shared, marker)
+            with self.assertRaisesRegex(ValueError, "Only the daily"), connect(True, allow_daily_under_exploration_pause=True):
+                self.fail("world bypassed pause")
+            with self.assertRaisesRegex(InputPaused, "operator_takeover"):
+                check_input_pause(shared, marker, Mock(is_interrupted=Mock(return_value=True)),
+                                  allow_daily_under_exploration_pause=True)
+            shared.touch()
+            with self.assertRaisesRegex(InputPaused, "shared_STOP"):
+                check_input_pause(shared, marker, allow_daily_under_exploration_pause=True)
+            shared.unlink()
+            for reason in ("Rare Kibo candidate at 2026-12-01", "user stopped all game input", ""):
+                marker.write_text(reason)
+                with self.assertRaisesRegex(InputPaused, "azur_STOP"):
+                    check_input_pause(shared, marker, allow_daily_under_exploration_pause=True)
 
     def test_airborne_preflight_checks_landing_before_opening_formation(self):
         from azur.rare import verify_pair

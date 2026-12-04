@@ -1,7 +1,8 @@
 """Single-purpose daily stages on the already-bound CloudShell window."""
 import json
+import time
 
-from azur_cloud import close_receipt_point, world
+from azur_cloud import close_receipt_point, world, words
 from .assets import aa_dir, point
 
 
@@ -15,11 +16,18 @@ def click_point(client, group, key):
     client.click(target)
 
 
+def daily_field(frame):
+    if world(frame):
+        return True
+    labels = "".join(row["text"] for row in words(frame, (1580, 675, 1900, 836)))
+    return "家园中枢" in labels and "离开家园" in labels
+
+
 def enter(client, key, page):
     frame = client.frame()
     if page(frame):
         return frame
-    if not world(frame):
+    if not daily_field(frame):
         raise RuntimeError("Daily stage requires the world HUD or its own page")
     client.key(key)
     return client.wait(page, description="daily stage page")
@@ -28,39 +36,115 @@ def enter(client, key, page):
 def exit_to_field(client):
     # Closing a panel may first return to the game's main menu.
     client.key("esc")
-    frame = client.wait(lambda im: world(im) or point(im, "daily", "menu-home"))
-    if not world(frame):
+    frame = client.wait(lambda im: daily_field(im) or point(im, "daily", "menu-home"))
+    if not daily_field(frame):
         client.key("esc")
-        client.wait(world)
+        client.wait(daily_field)
+
+
+HOME_ACTIONS = {"耕作小屋", "奇波餐桌", "订单看板", "奇波牧场", "奇波管理"}
+
+
+def home_actions(frame):
+    labels = {}
+    for item in words(frame,(1220,932,1875,1055)):
+        label = item["text"].strip()
+        if label in HOME_ACTIONS and item.get("score",0)>=.80:
+            labels[label] = item["center"]
+    return labels
+
+
+def home_hub_ready(frame):
+    title = any(row["text"].strip()=="家园中枢" for row in words(frame,(10,8,320,105)))
+    return title and (point(frame,"ok-ap","home_kibo_manage") or len(home_actions(frame))>=3)
+
+
+def open_home_hub(client):
+    frame=client.frame()
+    if not home_hub_ready(frame):
+        labels = {r["text"] for r in words(frame,(1580,675,1900,836))}
+        if {"家园中枢","离开家园"} <= labels:
+            client.key("g")
+        else:
+            enter(client,"esc",lambda im:point(im,"daily","menu-home"))
+            click_point(client,"daily","menu-home")
+    return client.wait(home_hub_ready,timeout=14,description="loaded home hub")
+
+
+def ranch_basket(frame, label):
+    """Current ranch reward pin, tied to the OCR-identified ranch label only."""
+    import numpy as np
+    x,y=map(round,label)
+    if not (1570<=x<=1755 and 980<=y<=1050):
+        return None
+    pane=frame.convert("RGB").resize((1920,1080))
+    a=np.asarray(pane.crop((x-36,y-176,x+36,y-116))).astype("int16")
+    r,g,b=a.transpose((2,0,1))
+    white=((r>205)&(g>205)&(b>196)).mean()
+    basket=((r>g+19)&(g>b+10)&(r>110)).mean()
+    produce=((g>r+18)&(b>r+9)).mean()
+    if .19<=white<=.55 and .075<=basket<=.32 and .025<=produce<=.30:
+        return (x,y-144)
+    return None
+
+
+def home_yield_targets(frame):
+    if not home_hub_ready(frame):
+        return {}
+    targets={}
+    building=point(frame,"ok-ap","home_building_claim",(65,160,1320,900))
+    if building:
+        targets["building"]=building
+    labels=home_actions(frame)
+    ranch=point(frame,"ok-ap","home_ranch_claim")
+    if "奇波牧场" in labels:
+        ranch=ranch or ranch_basket(frame,labels["奇波牧场"])
+    if ranch:
+        targets["ranch"]=ranch
+    return targets
 
 
 def harvest(client, journal):
-    key = "harvest"
+    key="harvest"
     journal.require_resolved(key)
-    hub = lambda im: point(im, "ok-ap", "home_kibo_manage")
-    if not hub(client.frame()):
-        enter(client, "esc", lambda im: point(im, "daily", "menu-home"))
-        click_point(client, "daily", "menu-home")
-    frame = client.wait(hub)
-
-    def collect():
-        nonlocal frame
-        collected = []
-        for feature in ("home_building_claim", "home_ranch_claim"):
-            target = point(frame, "ok-ap", feature)
-            if target:
-                client.click(target)
-                click_point(client, "ok-ap", "home_claim_cross")
-                frame = client.wait(hub, description="return to home hub")
-                if point(frame, "ok-ap", feature):
-                    raise RuntimeError(f"{feature} still present after receipt")
-                collected.append(feature)
-        return {"status": "verified" if collected else "nothing_available",
-                "collected": collected}, frame
-
-    result = journal.submit(key, frame, collect)
-    exit_to_field(client)
-    return result
+    frame=open_home_hub(client)
+    collected=[]
+    for _ in range(10):
+        first=home_yield_targets(frame)
+        time.sleep(.35)
+        frame=client.wait(home_hub_ready,description="stable home production panels")
+        second=home_yield_targets(frame)
+        if not first and not second:
+            empty=any(r["text"] in {"暂无可领取产出","全部产出已收取","今日产出已收取"}
+                      for r in words(frame,(0,100,1920,930)))
+            result=journal.save(key,status=("verified" if collected else "nothing_available" if empty else "partial"),
+                                collected=collected,drained_confirmed=bool(collected or empty),
+                                reason=None if collected or empty else "No positive production pin or empty-state text; not assumed empty")
+            exit_to_field(client)
+            return result
+        common=[kind for kind in first if kind in second
+                and sum(abs(a-b) for a,b in zip(first[kind],second[kind]))<=18]
+        if not common:
+            raise RuntimeError("Home yield pins did not settle on the same location")
+        kind=common[0]; target=second[kind]
+        key_id=f"home-output/{kind}/{round(target[0]/24)}-{round(target[1]/24)}"
+        if journal.rows.get(key_id,{}).get("status")=="verified":
+            raise RuntimeError("Same previously received production pin appeared again, inspect before re-claim")
+        def collect():
+            client.click(target)
+            reward=client.wait(lambda im:point(im,"ok-ap","home_claim_cross") or close_receipt_point(im),
+                               description=f"home {kind} production receipt")
+            close=point(reward,"ok-ap","home_claim_cross") or close_receipt_point(reward)
+            client.click(close)
+            after=client.wait(home_hub_ready,description="return to loaded home hub")
+            check=home_yield_targets(after).get(kind)
+            if check and sum(abs(a-b) for a,b in zip(check,target))<=18:
+                raise RuntimeError("Production pin still present after receipt")
+            return {"status":"verified", "kind":kind},after
+        result=journal.submit(key_id,frame,collect)
+        collected.append(result["kind"])
+        frame=client.wait(home_hub_ready)
+    raise RuntimeError("Bounded home production scan did not converge")
 
 
 def free_gift(client, journal):
@@ -137,13 +221,26 @@ def activity_view(frame, period, layout):
     for i, y in enumerate(layout["RowCenters"]):
         box = (1625, y-30, 1768, y+35)
         target = point(frame, "activity", "row-claim-"+period, box)
-        if target:
-            ready[f"row-{i}"] = target
+        labels = [r for r in words(frame, box) if r.get("score",0) >= .80]
+        claim_buttons = [r["center"] for r in labels if r["text"].strip() == "领取" and r.get("score",0) >= .90]
+        if target or len(claim_buttons)==1:
+            ready[f"row-{i}"] = target or claim_buttons[0]
         elif not any(point(frame, "activity", s, box) for s in
                      ("row-claimed", "row-go", "row-progress", "row-locked", "row-go-highlighted",
-                      *(("row-go-day",) if period == "day" else ()))):
+                      *(("row-go-day",) if period == "day" else ()))) and not any(
+                          r["text"].strip().strip("›>》").strip() in {"已领取","前往","进行中","未解锁"}
+                          for r in labels):
             unknown.append(f"row-{i}")
+    chests, chest_ready = activity_chest_review(frame, period, layout)
+    ready.update(chest_ready)
+    unknown.extend(slot for slot, status in chests.items() if status=="unknown")
+    return ready, unknown
+
+
+def activity_chest_review(frame, period, layout):
+    states, ready = {}, {}
     for i, x in enumerate(layout["ChestCenters"]):
+        slot = f"chest-{i}"
         roi = layout["ChestAlertSearch"]
         left = roi["X"] + x - layout["ChestCenters"][0]
         alert = point(frame, "activity", "chest-alert" if period == "day" else "chest-alert-week",
@@ -151,11 +248,14 @@ def activity_view(frame, period, layout):
         box = (x-57, 935, x+63, 1022)
         if alert and red_badge(frame, alert):
             offset = layout["ChestAlertOffset"]
-            ready[f"chest-{i}"] = (alert[0]+offset["X"], alert[1]+offset["Y"])
-        elif not any(point(frame, "activity", s, box) for s in
-                     ("chest-open", "chest-locked", *(("chest-open-week",) if period == "week" else ()))):
-            unknown.append(f"chest-{i}")
-    return ready, unknown
+            ready[slot] = (alert[0]+offset["X"], alert[1]+offset["Y"])
+            states[slot] = "claimable"
+            continue
+        claimed = any(point(frame,"activity",name,box) for name in
+                      ("chest-open", *(("chest-open-week",) if period=="week" else ())))
+        locked = bool(point(frame,"activity","chest-locked",box))
+        states[slot] = "claimed" if claimed and not locked else "locked" if locked and not claimed else "unknown"
+    return states, ready
 
 
 def red_badge(frame, center):
@@ -175,7 +275,18 @@ def activity(client, journal, key):
     if not point(frame, "activity", period+"-tab"):
         click_point(client, "activity", "week-label" if period == "week" else "day-label-inactive")
     view = lambda im: activity_view(im, period, layout)
-    frame = client.wait(view)
+    def settled_view(im):
+        state = view(im)
+        if state is None:
+            return None
+        ready, unknown = state
+        slots = len(layout["RowCenters"]) + len(layout["ChestCenters"])
+        return state if ready or len(unknown) < slots else None
+
+    # The animated overlay shows its selected tab and close glyph before
+    # any of the claims or chests are rendered. A tuple of unknown slots
+    # is not a ready page and must never become the terminal journal frame.
+    frame = client.wait(settled_view, timeout=15, description=f"{period} activity content")
 
     def claim():
         nonlocal frame
@@ -183,9 +294,16 @@ def activity(client, journal, key):
         while True:
             ready, unknown = view(frame)
             if not ready:
-                return {"status": "partial" if unknown else "verified" if claimed else "nothing_available",
-                        "claimed": claimed, "unread_slots": unknown}, frame
-            slot = next(iter(ready))
+                chests, chest_ready = activity_chest_review(frame, period, layout)
+                cleared = len(chests)==5 and not chest_ready and "unknown" not in chests.values()
+                return {"status": "partial" if unknown or not cleared else "verified" if claimed else "nothing_available",
+                        "claimed": claimed, "unread_slots": unknown,
+                        "activity_chests": chests, "claimable_activity_chests_cleared": cleared,
+                        "visible_claim_actions_remaining": None if unknown else 0}, frame
+            # A claimed row can be re-sorted. Resolve the last visible claim
+            # first so a different claim cannot slide into the same row index.
+            rows = [slot for slot in ready if slot.startswith("row-")]
+            slot = max(rows, key=lambda x:int(x.split("-")[1])) if rows else next(iter(ready))
             client.click(ready[slot])
 
             def progressed(im):
@@ -198,6 +316,10 @@ def activity(client, journal, key):
                 client.click(close_receipt_point(frame))
                 frame = client.wait(progressed)
             claimed.append(slot)
+            # A live re-sort can hide a different completed row briefly.
+            # Read the fully rendered tab again before choosing the next item.
+            time.sleep(.45)
+            frame = client.wait(settled_view,timeout=10,description=f"{period} activity after claim")
 
     result = journal.submit(key, frame, claim)
     exit_to_field(client)

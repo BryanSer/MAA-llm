@@ -11,13 +11,48 @@ from runner import game_day
 
 
 def run_daily(client, stages):
-    from azur.daily_tasks import harvest, activity, free_gift
+    from azur.daily_tasks import harvest, activity, free_gift, daily_field, home_hub_ready, exit_to_field
     from azur.seeds import buy_seeds
+    from azur.home_crops import crop_harvest, refill_seeds
+    from azur.home_food import cook_bobo, fill_bobo_trough
+    from azur.session import Sighting
+    from azur_cloud import CloudDisconnected, InputPaused
     journal = Journal("daily-" + game_day())
     results = {}
+    halted = None
     for stage in stages:
-        action = {"harvest": harvest, "free-gift": free_gift, "home-shop": buy_seeds}.get(stage)
-        results[stage] = action(client, journal) if action else activity(client, journal, stage)
+        if halted:
+            results[stage] = {"status":"skipped", "reason":halted}
+            continue
+        action = {"harvest":harvest,"home-crop-harvest":crop_harvest,"free-gift":free_gift,"home-shop":buy_seeds,
+                  "home-refill-seeds":refill_seeds,"home-cook-bobo":cook_bobo,
+                  "home-feed-bobo":fill_bobo_trough}.get(stage)
+        if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
+            halted = "An earlier daily transaction is unresolved; no new input"
+            results[stage] = {"status":"skipped", "reason":halted}
+            continue
+        try:
+            results[stage] = action(client, journal) if action else activity(client, journal, stage)
+        except (InputPaused, Sighting, CloudDisconnected):
+            raise
+        except (OSError, RuntimeError, ValueError) as exc:
+            saved = journal.rows.get(stage,{})
+            results[stage] = {**saved, "status":"partial" if saved else "blocked",
+                              "reason":str(exc)}
+            if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
+                halted = "Previous daily submission is unresolved; rewards not attempted"
+            else:
+                seen = client.frame()
+                if not daily_field(seen):
+                    if home_hub_ready(seen):
+                        try:
+                            exit_to_field(client)
+                        except (InputPaused, Sighting, CloudDisconnected):
+                            raise
+                        except (OSError, RuntimeError, ValueError):
+                            halted = "Verified home hub could not return to the field"
+                    else:
+                        halted = "No verified world or home field after the failed stage"
     return results
 
 
@@ -33,6 +68,8 @@ def main(argv=None):
     assets.add_argument("--download", action="store_true")
     daily = sub.add_parser("daily")
     daily.add_argument("--stage", choices=DAILY)
+    daily.add_argument("--while-exploration-paused", action="store_true",
+                       help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
     world.add_argument("--stage", choices=WORLD,
                        help="default: chest, puzzle, challenge and wumi with rare detection throughout")
@@ -64,7 +101,7 @@ def main(argv=None):
         map_icon_file(args.download)
         return {**report, **prepare(args.download)}, 0
     is_world = args.action == "world"
-    stages = [args.stage] if args.stage else WORLD[:-1] if is_world else DAILY
+    stages = [args.stage] if args.stage else list(WORLD[:-1] if is_world else DAILY)
     maps = [args.map] if is_world and args.map else list(SCENES)
     if is_world:
         if args.close_on_finish and args.stage != "rare":
@@ -87,7 +124,8 @@ def main(argv=None):
     from azur_cloud import InputPaused
     try:
         closing = None
-        with connect(is_world, start=args.start) as client:
+        with connect(is_world, start=args.start,
+                     allow_daily_under_exploration_pause=getattr(args, "while_exploration_paused", False)) as client:
             if is_world:
                 from azur.world import explore
                 results = {}

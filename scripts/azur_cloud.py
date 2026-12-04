@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import cache
 import json
+import re
 import time
 
 from azur_map import NAV
@@ -30,11 +31,21 @@ class InputPaused(RuntimeError):
         super().__init__(reason)
 
 
-def check_input_pause(shared_stop, game_stop, guard=None):
+def check_input_pause(shared_stop, game_stop, guard=None, *, allow_daily_under_exploration_pause=False):
     if shared_stop.exists():
         raise InputPaused("shared_STOP")
     if game_stop.exists():
-        raise InputPaused("azur_STOP")
+        # Old explicitly exploration-only markers may coexist with scheduled daily work.
+        # Unknown markers and rare-sighting holds must still stop all input.
+        scope = None
+        if allow_daily_under_exploration_pause:
+            try:
+                with game_stop.open(encoding="utf-8-sig") as stream:
+                    scope = stream.read(128)
+            except (OSError, UnicodeError):
+                pass
+        if not scope or not re.fullmatch(r"user-paused-azur-exploration-\d{4}-\d{2}-\d{2}\s*", scope):
+            raise InputPaused("azur_STOP")
     if guard is not None and guard.is_interrupted():
         raise InputPaused("operator_takeover")
 
@@ -81,7 +92,7 @@ class CloudWindowTakeover:
 
 
 class Cloud:
-    def __init__(self, guard, start=False):
+    def __init__(self, guard, start=False, *, allow_daily_under_exploration_pause=False):
         from azp import cloud
         from maa.controller import Win32Controller
         from maa.define import (
@@ -91,6 +102,7 @@ class Cloud:
         from maa.toolkit import Toolkit
 
         self.guard = guard
+        self.allow_daily_under_exploration_pause = allow_daily_under_exploration_pause
         self.stop = runtime_root() / "STOP"
         self.game_stop = runtime_root() / "state/azur-kibo/STOP"
         self.backend = cloud.CloudBackend(
@@ -126,7 +138,8 @@ class Cloud:
 
     def check(self):
         if self.guard is not None:
-            check_input_pause(self.stop, self.game_stop, self.guard)
+            check_input_pause(self.stop, self.game_stop, self.guard,
+                              allow_daily_under_exploration_pause=self.allow_daily_under_exploration_pause)
         if hasattr(self, "window"):
             current = self.backend.find_window(auto_launch=False)
             if (current.hwnd, current.pid) != (self.window.hwnd, self.window.pid):
