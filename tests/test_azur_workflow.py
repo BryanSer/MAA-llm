@@ -140,7 +140,8 @@ class AzurWorkflowTest(unittest.TestCase):
         with patch("azur.world.approach", return_value="arrived") as walk, \
                 patch("azur.world.position", side_effect=[([19, 20], 50), ([12, 20], 61)]), \
                 patch("azur.world.field"):
-            result = reach_scan_waypoint(Mock(), Mock(), {"x": 10, "y": 20}, SCENES["101000"], Mock())
+            result = reach_scan_waypoint(Mock(), Mock(map={"Id":"101000"}), {"x": 10, "y": 20},
+                                         SCENES["101000"], Mock())
             self.assertEqual(result, "arrived")
             self.assertEqual(walk.call_count, 2)
             self.assertAlmostEqual(walk.call_args.kwargs["position_radius_px"], 2*8192/2500)
@@ -192,10 +193,11 @@ class AzurWorkflowTest(unittest.TestCase):
         from azur.rare import verify_pair
         with patch("azur.rare.field"), patch("azur.rare.observed_hud") as hud, \
                 patch("azur.rare.position", return_value=([10, 20], 25)), \
-                patch("azur.rare.travel", return_value={"position": [40, 55]}) as travel:
+                patch("azur.rare.patrol_travel", return_value={"position": [40, 55]}) as travel:
             hud.side_effect = [{"is_flying": True, "in_combat": False, "hazard_vignette": False},
                                {"is_flying": True, "in_combat": True, "hazard_vignette": False}]
             client, atlas = Mock(), Mock()
+            atlas.map = {"Id":"101000"}
             with self.assertRaisesRegex(RuntimeError, "Safe ground"):
                 verify_pair(client, atlas)
             travel.assert_called_once_with(client, atlas, [10, 20])

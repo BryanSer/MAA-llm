@@ -46,6 +46,7 @@ def patrol_status(root):
             result[map_id] = {"pass": cursor["pass"] if cursor else None,
                               "next_waypoint": ScanRoute(SCENES[map_id]).current(cursor),
                               "gap_count": len(cursor["gaps"]) if cursor else 0,
+                              "excluded_waypoint_count": len(cursor.get("excluded", [])) if cursor else 0,
                               "last_verified": cursor.get("last_verified") if cursor else None,
                               "last_attempt": read(latest, None) if latest else None,
                               "receipt": str(latest) if latest else None}

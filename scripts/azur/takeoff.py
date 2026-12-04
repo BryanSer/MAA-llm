@@ -5,6 +5,7 @@ import random
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words
 from azur_navigation import grounded_mount, minimap_translation, position, travel
 from project_paths import runtime_root
+from .patrol_area import CITY_MAP, excluded, eligible_node
 
 
 def mount_mode(frame):
@@ -128,6 +129,12 @@ def recover(client, atlas, frame, record=output, template=None):
     if mode == "flying":
         return im
     for key in random.sample(("w", "a", "s", "d"), 4):
+        if atlas.map["Id"] == CITY_MAP:
+            xy, _ = position(client, atlas)
+            im = field(client)
+            if not eligible_node(CITY_MAP, {"LandingX":xy[0], "LandingY":xy[1]}):
+                record({"phase":"clearance_move_skipped_near_city", "position":xy})
+                break
         if mount_mode(im) not in GROUND:
             raise RuntimeError("Safe ground lost before takeoff clearance move")
         seconds = round(random.uniform(1.1, 1.8), 2)
@@ -152,7 +159,11 @@ def recover(client, atlas, frame, record=output, template=None):
     origin = min(nodes, key=lambda n: math.dist(xy, (n["LandingX"], n["LandingY"])))
     # Existing travel code may skip unavailable choices before submission;
     # after a submitted teleport it only waits and verifies the landing.
-    landing = travel(client, atlas, xy, exclude=origin["Name"])
+    criteria = ({"allowed_node": lambda node: eligible_node(CITY_MAP, node)}
+                if atlas.map["Id"] == CITY_MAP else {})
+    landing = travel(client, atlas, xy, exclude=origin["Name"], **criteria)
+    if excluded(atlas.map["Id"], landing["position"]):
+        raise RuntimeError("Takeoff recovery landed inside the city exclusion")
     client.watch.fix(atlas, landing["position"])
     record({"phase": "alternate_landing", "node": landing["node"],
             "position": landing["position"]})
@@ -161,6 +172,6 @@ def recover(client, atlas, frame, record=output, template=None):
         im = select_flying_mount(client, im, template, record)
     im, mode = try_from(im, "after_alternate_landing")
     if mode != "flying":
-        raise RuntimeError(f"Takeoff still blocked after four clearance directions and {landing['node']}; "
+        raise RuntimeError(f"Takeoff still blocked after clearance recovery and {landing['node']}; "
                            "check that the selected mount can fly")
     return im

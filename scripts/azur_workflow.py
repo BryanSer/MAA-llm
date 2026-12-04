@@ -125,6 +125,7 @@ def main(argv=None):
     try:
         closing = None
         with connect(is_world, start=args.start,
+                     verify_patrol_area=is_world and args.stage == "rare",
                      allow_daily_under_exploration_pause=getattr(args, "while_exploration_paused", False)) as client:
             if is_world:
                 from azur.world import explore

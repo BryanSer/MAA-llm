@@ -60,11 +60,12 @@ def node_icon(image, predicted, template_file):
     return point if math.dist(point, predicted) < 33 else None
 
 
-def travel(client, atlas, target, exclude=None):
+def travel(client, atlas, target, exclude=None, allowed_node=None):
     """Use a named, available in-game teleport, then check its actual landing on the atlas."""
     nodes = sorted(
         (n for n in atlas.map["Teleports"]
-         if n["ArrivalMapId"] == atlas.map["Id"] and n["Name"] != exclude),
+         if n["ArrivalMapId"] == atlas.map["Id"] and n["Name"] != exclude
+         and (allowed_node is None or allowed_node(n))),
         key=lambda n: math.dist(target, (n["LandingX"], n["LandingY"])),
     )
     for node in nodes:
@@ -541,7 +542,8 @@ def village_walk(start, goal):
 
 
 def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass=False,
-             follow_symbol=True, on_navigation_frame=None, position_radius_px=None):
+             follow_symbol=True, on_navigation_frame=None, position_radius_px=None,
+             plan_guarded_route=None, segment_guard=None):
     from azp import minimap
     import numpy as np
 
@@ -570,7 +572,11 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
     village = atlas.map["Id"] == "200000"
     via = []
     deferred_walk = False
-    if village:
+    if plan_guarded_route is not None:
+        via = plan_guarded_route(loc, anchor)
+        if via is None:
+            return "patrol_area_guard"
+    elif village:
         via = village_walk(loc, anchor)
         # The collection video visits unrelated sites on the way. Use the
         # visible road map for a shortcut and keep the recorded walk for recovery.
@@ -585,7 +591,7 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
         via = terrain_waypoints(atlas, open_map(client), loc, anchor)
     im = field(client)
     if (
-        not village
+        not village and plan_guarded_route is None
         and math.dist(target, loc) > 150
         and not observed_hud(im)["is_flying"]
     ):
@@ -606,6 +612,15 @@ def approach(client, atlas, marker, on_arrival=None, hint=kibo_hint, survey_pass
                 target = anchor
         if via:
             target = via[0]
+        if segment_guard is not None and not segment_guard(loc, target):
+            via = plan_guarded_route(loc, anchor) if plan_guarded_route is not None else None
+            if via is None:
+                return "patrol_area_guard"
+            target = via[0] if via else anchor
+            if not segment_guard(loc, target):
+                return "patrol_area_guard"
+            previous = None
+            stalls = 0
         if (
             follow_symbol and not via
             and mini is not None

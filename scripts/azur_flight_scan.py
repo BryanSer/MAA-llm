@@ -136,9 +136,14 @@ class ScanRoute:
     def advance(self, cursor, site, outcome):
         """Only a finished observation can advance a cursor; interruption has no outcome."""
         index, last = site["waypoint"], site["last"]
-        streak = 0 if outcome == "arrived" else cursor.get("consecutive_misses", 0) + 1
+        excluded = outcome == "excluded_multiplayer_city"
+        streak = (0 if outcome == "arrived" else cursor.get("consecutive_misses", 0)
+                  + int(not excluded))
         handoff = streak >= CONSECUTIVE_FAILURE_LIMIT
-        if outcome != "arrived":
+        if excluded:
+            cursor.setdefault("excluded", []).append({"lane":site["lane"], "waypoint":index,
+                                                      "reason":outcome})
+        elif outcome != "arrived":
             gap = {"lane": site["lane"], "waypoint": index, "reason": outcome}
             if handoff and index < last:
                 gap["unvisited_waypoints"] = [index+1, last]

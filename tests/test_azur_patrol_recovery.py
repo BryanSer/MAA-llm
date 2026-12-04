@@ -9,6 +9,7 @@ from unittest.mock import ANY, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import azur_workflow
 from azur.rare import Refresh, open_formation
+from azur.patrol_area import CITY_CENTER, CITY_MAP, bypass, eligible_node, excluded, segment_allowed
 from azur.session import Watch, connect
 from azur.state import patrol_status, read, stops
 from azur.takeoff import mount_card, recover, select_flying_mount
@@ -20,6 +21,35 @@ from runner import atomic_json
 
 
 class PatrolRecoveryTests(unittest.TestCase):
+    def test_patrol_detour_stays_outside_city_and_rejects_city_waypoint(self):
+        x, y = CITY_CENTER
+        origin, goal = (x-1100,y), (x+1100,y)
+        self.assertFalse(segment_allowed(CITY_MAP, origin, goal))
+        self.assertIsNone(bypass(CITY_MAP, origin, CITY_CENTER))
+        route = bypass(CITY_MAP, origin, goal)
+        self.assertTrue(route)
+        points = [origin, *route, goal]
+        self.assertTrue(all(segment_allowed(CITY_MAP,a,b) for a,b in zip(points, points[1:])))
+        self.assertEqual(bypass("100000", origin, goal), [])
+        self.assertFalse(eligible_node(CITY_MAP, {"LandingX":x,"LandingY":y}))
+        self.assertTrue(eligible_node(CITY_MAP, {"LandingX":x+1500,"LandingY":y}))
+
+    def test_city_skip_and_sighting_are_not_patrol_coverage(self):
+        route = ScanRoute(SCENES[CITY_MAP])
+        cursor = route.start(CITY_CENTER, 1)
+        site = route.current(cursor)
+        self.assertTrue(excluded(CITY_MAP,(site["x"],site["y"])))
+        route.advance(cursor, site, "excluded_multiplayer_city")
+        self.assertEqual(cursor["gaps"], [])
+        self.assertEqual(cursor["consecutive_misses"], 0)
+        self.assertEqual(len(cursor["excluded"]), 1)
+        watch = Watch(Path("."), Mock())
+        watch.verify_patrol_area = True
+        watch.observe(None, Mock(), Mock())
+        watch.fix(Mock(map={"Id":CITY_MAP}), CITY_CENTER)
+        watch.observe(None, Mock(), Mock())
+        watch.detector.find.assert_not_called()
+
     def test_masked_portrait_tracks_a_moved_slot_but_rejects_duplicates(self):
         try:
             import cv2
@@ -63,6 +93,7 @@ class PatrolRecoveryTests(unittest.TestCase):
 
     def test_clearance_retries_from_a_different_direction_and_stops_on_flight(self):
         client, atlas = Mock(), Mock()
+        atlas.map = {"Id":"100000"}
         client.backend.hold_keys.return_value = True
         client.frame.return_value = "grounded_mount"
         client.wait.side_effect = [ScreenTimeout("no flight"), "grounded_mount", "flying"]
@@ -125,9 +156,10 @@ class PatrolRecoveryTests(unittest.TestCase):
 
     def test_formation_reuses_the_verified_landing(self):
         client, atlas = Mock(), Mock()
+        atlas.map = {"Id":"101000"}
         clear = {"is_flying": True, "in_combat": False, "hazard_vignette": False}
         with patch("azur.rare.field"), patch("azur.rare.observed_hud", side_effect=[clear, dict(clear, is_flying=False)]), \
-                patch("azur.rare.travel") as transfer, patch("azur.rare.position") as locate:
+                patch("azur.rare.patrol_travel") as transfer, patch("azur.rare.position") as locate:
             open_formation(client, atlas, landing={"position": [19, 29]}, destination=[100, 110])
         transfer.assert_not_called()
         locate.assert_not_called()
@@ -240,7 +272,7 @@ class PatrolRecoveryTests(unittest.TestCase):
             self.assertEqual(result["verified_waypoints_this_run"], 1)
             self.assertEqual(len(list((root/"runs/azur/rare/101000").glob("*.json"))), 2)
             destination = (report["target"]["x"], report["target"]["y"])
-            travel.assert_called_with(client, atlas, destination)
+            travel.assert_called_with(client, atlas, destination, allowed_node=ANY)
         prepare.assert_called_with(client, atlas, landing=travel.return_value, destination=destination,
                                    record_takeoff=ANY)
 

@@ -170,14 +170,23 @@ def explore(client, map_id, task, site_id=None, limit=None):
 
 def reach_scan_waypoint(client, atlas, site, scene, refresh):
     """Bring the player within two world metres, including an independent adventure-map fix."""
+    from .patrol_area import CITY_MAP, bypass, excluded, segment_allowed
     radius = 2 * scene.atlas_size / (scene.east-scene.west)
+    map_id = atlas.map["Id"]
+    guard = ({"plan_guarded_route":lambda a,b: bypass(map_id,a,b),
+              "segment_guard":lambda a,b: segment_allowed(map_id,a,b)}
+             if map_id == CITY_MAP else {})
     for _ in range(2):
         outcome = approach(client, atlas, site, position_radius_px=radius, follow_symbol=False,
-                           on_navigation_frame=refresh.observe)
+                           on_navigation_frame=refresh.observe, **guard)
+        if outcome == "patrol_area_guard":
+            raise RuntimeError("Waypoint approach stopped at the multiplayer city buffer")
         if outcome != "arrived":
             return outcome
         xy, _ = position(client, atlas)
         client.watch.fix(atlas, xy)
+        if excluded(map_id, xy):
+            raise RuntimeError("Independent waypoint fix is inside the multiplayer city buffer")
         field(client)
         if math.dist(xy, (site["x"], site["y"])) <= radius:
             return "arrived"
@@ -190,6 +199,7 @@ def search_lanes(client, atlas, limit):
     from project_paths import runtime_root
     from runner import atomic_json
     from .rare import Refresh
+    from .patrol_area import CITY_MAP, eligible_node, excluded
     from .state import patrol_attempt
 
     root = runtime_root()
@@ -203,15 +213,26 @@ def search_lanes(client, atlas, limit):
         attempt["target"] = site
         atomic_json(receipt, attempt)
         landing = None
+        client.watch.last_fix = None
+        eligible = ({"allowed_node":lambda n: eligible_node(map_id,n)} if map_id == CITY_MAP else {})
         if not map_fit(atlas, open_map(client)):
             # Keep the labelled previous fix, but don't project a sighting
             # through a destination atlas before the transfer is confirmed.
             client.watch.atlas = None
             center = route.scene.atlas_size / 2
-            landing = travel(client, atlas, destination or (center, center))
+            landing = travel(client, atlas, destination or (center, center), **eligible)
             client.watch.fix(atlas, landing["position"])
         else:
             client.watch.atlas = atlas
+            if map_id == CITY_MAP:
+                xy, _ = position(client, atlas)
+                client.watch.fix(atlas, xy)
+                if excluded(map_id, xy):
+                    landing = travel(client, atlas, destination or xy, **eligible)
+                    client.watch.fix(atlas, landing["position"])
+                    attempt["city_start_relocated"] = landing
+        if landing is not None and excluded(map_id, landing["position"]):
+            raise RuntimeError("Landing is inside the multiplayer city buffer")
         attempt.update(phase="formation", landing=landing)
         atomic_json(receipt, attempt)
         def record_takeoff(event):
@@ -222,6 +243,8 @@ def search_lanes(client, atlas, limit):
                           record_takeoff=record_takeoff)
         try:
             loc, _ = position(client, atlas)
+            if excluded(map_id, loc):
+                raise RuntimeError("Current patrol start is inside the multiplayer city buffer")
             client.watch.fix(atlas, loc)
             entry_fix = client.watch.last_fix
             if site is None:
@@ -233,6 +256,12 @@ def search_lanes(client, atlas, limit):
                 atomic_json(path, cursor)
                 site = route.current(cursor)
             while site is not None and (limit is None or attempt["attempted"] < limit):
+                if excluded(map_id, (site["x"],site["y"])):
+                    route.advance(cursor, site, "excluded_multiplayer_city")
+                    atomic_json(path, cursor)
+                    attempt["excluded_waypoints"] = attempt.get("excluded_waypoints", 0)+1
+                    site = route.current(cursor)
+                    continue
                 attempt.update(phase="approach", target=site, entry_fix=entry_fix, last_fix=client.watch.last_fix,
                                confirmed_switches=refresh.confirmed_switches)
                 atomic_json(receipt, attempt)
@@ -250,6 +279,7 @@ def search_lanes(client, atlas, limit):
             attempt.update(status=state, phase="finished", next_waypoint=site)
             return {"status": state, "lane_spacing_m": SPACING_M, "cursor": cursor,
                     "waypoints_this_run": attempt["attempted"], "verified_waypoints_this_run": attempt["verified"],
+                    "excluded_waypoints_this_run": attempt.get("excluded_waypoints", 0),
                     "confirmed_switches": refresh.confirmed_switches, "entry_fix": entry_fix,
                     "last_fix": client.watch.last_fix, "receipt": str(receipt)}
         finally:

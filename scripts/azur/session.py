@@ -28,6 +28,7 @@ class Watch:
         self.last_fix = None
         self.latched = False
         self.window = None
+        self.verify_patrol_area = False
 
     def fix(self, atlas, xy):
         self.atlas = atlas
@@ -37,6 +38,11 @@ class Watch:
         import numpy as np
         if self.latched:
             raise Sighting("Rare candidate already latched")
+        if self.verify_patrol_area:
+            from .patrol_area import excluded
+            fix = self.last_fix
+            if not fix or excluded(fix["map"], fix["atlas_xy"]):
+                return
         hit = self.detector.find(np.asarray(frame.convert("RGB")))
         if hit is None:
             return
@@ -175,7 +181,8 @@ class Session(Cloud):
 
 
 @contextmanager
-def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False):
+def connect(world_task, *, start=False, allow_daily_under_exploration_pause=False,
+            verify_patrol_area=False):
     if world_task and allow_daily_under_exploration_pause:
         raise ValueError("Only the daily workflow can use an explicitly exploration-only pause")
     root = runtime_root()
@@ -193,6 +200,8 @@ def connect(world_task, *, start=False, allow_daily_under_exploration_pause=Fals
         from azp import cloud, coop
         from azur_flight_scan import FlightIcons
         watch = Watch(root, FlightIcons()) if world_task else None
+        if watch:
+            watch.verify_patrol_area = verify_patrol_area
         stack.callback(cloud.set_active_cloud_backend, cloud.get_active_cloud_backend())
         monitor = stack.enter_context(coop.PhysicalInputMonitor())
         client = Session(CloudWindowTakeover(monitor), watch, start=start,

@@ -5,8 +5,9 @@ import time
 from azur_cloud import ScreenTimeout, field, observed_hud, output, words, world
 from azur_flight_scan import Patrol, SWITCH_SECONDS
 from azur_flight_trial import roster_list_proof
-from azur_navigation import position, travel
+from azur_navigation import position
 from .assets import ok_module
+from .patrol_area import excluded, patrol_travel
 from .takeoff import recover
 from project_paths import runtime_root
 
@@ -22,7 +23,9 @@ def open_formation(client, atlas, landing=None, destination=None):
         if landing is None:
             if destination is None:
                 destination, _ = position(client, atlas)
-            landing = travel(client, atlas, destination)
+            landing = patrol_travel(client, atlas, destination)
+        if excluded(atlas.map["Id"], landing["position"]):
+            raise RuntimeError("Formation landing is inside the multiplayer city buffer")
         client.watch.fix(atlas, landing["position"])
         frame = field(client)
         landed = observed_hud(frame)
