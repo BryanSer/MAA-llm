@@ -13,6 +13,9 @@ import time
 from project_paths import PROJECT, config_path, runtime_root
 
 GF_HOST = frozenset(("start-guest", "enter-title", "enter-commission", "close-guest", "resume-guest"))
+GF_NATIVE_PHASES = ("mail", "dispatch", "dispatch-production", "daily-rewards", "watering")
+GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","phase":phase}
+             for phase in GF_NATIVE_PHASES}
 VALLEY = frozenset(("OriginiumSciencePark", "OriginLodespring", "PowerPlateau"))
 KEY = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
@@ -89,6 +92,12 @@ def step_command(game, step, args, mode):
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
+    if adapter == "gf2-native":
+        if game != "gf2" or step != GF_NATIVE.get(sid) or mode not in {"preview", "execute"}:
+            raise ValueError("Unknown native GF2 phase or unsupported mode")
+        if getattr(args, "xy", None) is not None:
+            raise ValueError("Native GF2 phases do not accept manual coordinates")
+        return ["gf2_native.py","run" if execute else "plan","--phase",step["phase"]] + (["--execute"] if execute else [])
     if adapter == "gf2-host" and sid in GF_HOST:
         if mode not in {"preview","execute"}:
             raise ValueError("Invalid GF2 host mode")
@@ -352,11 +361,16 @@ def main(argv=None):
             if a.step or a.mode != "preview": raise ValueError("Plan is read-only")
             result = {"game":a.game,"transport":game["transport"],"retry":data["retry"],
                       "steps":[{**s,"command":step_command(a.game,s,a,"preview")} for s in game["steps"]]}
+            if a.game == "gf2":
+                result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
+                                                  for s in GF_NATIVE.values()]
             code = 0
         else:
             data = load_workflows(a.config or config_path("daily-workflows.json"), a.game)
             game = data["games"][a.game]
             matches = [s for s in game["steps"] if s["id"] == a.step]
+            if not matches and a.game=="gf2" and a.step in GF_NATIVE:
+                matches = [GF_NATIVE[a.step]]
             if not matches: raise ValueError("Unknown step; list it using plan")
             step = matches[0]
             cmd = step_command(a.game,step,a,a.mode)
@@ -383,10 +397,10 @@ def main(argv=None):
                         if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
                             from maa_source import checkout
                             python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
-                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"]:
+                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] == "gf2_native.py":
                             from project_paths import install_path
                             python = str(install_path("gf2") / "python/python.exe")
-                        if cmd[0] == "endfield_cloud.py":
+                        if cmd[0] in {"endfield_cloud.py", "gf2_native.py"}:
                             cmd.append("--workflow-output")
                         code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                              data["retry"],read_only)

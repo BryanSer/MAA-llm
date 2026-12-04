@@ -576,8 +576,9 @@ def mutate(root, game, item, action, review, reason, now, *, authorize=require_e
         facts = obs["facts"]
         if action == "reserve":
             if game == "gf2":
-                from mumu_guest import guard_replay
+                from mumu_guest import guard_native_overlap, guard_replay
                 guard_replay(root)
+                guard_native_overlap(root,item,now)
             need(not previous or previous["status"] == "observed_ineligible",
                  "existing attempt or prior completion; inspect and do not replay")
             if slot_number(item) is not None and previous:

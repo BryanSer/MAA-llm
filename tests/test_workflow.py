@@ -67,6 +67,38 @@ class WorkflowTest(unittest.TestCase):
             w.invoke(["test"],{"delay_seconds":0},False,run)
         self.assertEqual(len(calls),3)
 
+    def test_gf2_native_route_does_not_take_coordinates_or_verify_own_success(self):
+        step = w.GF_NATIVE["native-dispatch"]
+        self.assertEqual(w.step_command("gf2", step, argparse.Namespace(),"preview"),
+                         ["gf2_native.py","plan","--phase","dispatch"])
+        self.assertEqual(w.step_command("gf2", step, argparse.Namespace(),"execute"),
+                         ["gf2_native.py","run","--phase","dispatch","--execute"])
+        for game, args, mode, row in [
+            ("gf2",argparse.Namespace(xy=[600,400]),"execute",step),
+            ("gf2",argparse.Namespace(),"verify",step),
+            ("gf2",argparse.Namespace(),"execute",dict(step,phase="use-stamina-keys")),
+        ]:
+            with self.assertRaises(ValueError):
+                w.step_command(game,row,args,mode)
+
+    def test_native_phase_blocks_legacy_same_day_overlap_only(self):
+        import datetime as dt
+        from gf2_native import journal_root
+        from mumu_guest import guard_native_overlap
+        from runner import game_day
+        from supervised_evidence import Blocked
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            time = dt.datetime(2026, 12, 4, 8, tzinfo=dt.timezone.utc)
+            path = journal_root(root)/game_day(time)/"dispatch.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"status":"native_effect_verified"}')
+            for item in ("dispatch-collect", "dispatch-redispatch"):
+                with self.assertRaises(Blocked):
+                    guard_native_overlap(root,item,time)
+            guard_native_overlap(root,"tea",time)
+            guard_native_overlap(root,"dispatch-collect",time + dt.timedelta(days=1))
+
     def test_gf2_ledger_does_not_turn_into_game_action(self):
         with self.assertRaisesRegex(ValueError,"reviewed guest operation"):
             w.step_command("gf2", {"id":"tea","adapter":"gf2-ledger"}, argparse.Namespace(), "execute")

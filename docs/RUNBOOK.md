@@ -8,7 +8,7 @@
 
 先通过本机配置入口执行 `maa status --game azur`。在输出的共享运行目录中，读取 `state/azur-kibo/` 下最新的 `pause-*.md`、`survey.json`、各点回执和 `STOP`。已验收的地图/点位 ID 从巡查中跳过，未决施法先读原证据，已试且计数未增长的属性保留在原记录中。家园收取有单独回执。用户明确要求暂停时保留蓝原专用 STOP，后续按用户的恢复指令接续。[云蓝原运行说明](AZUR-KIBO.md)
 
-跨游戏的统一入口、共享账本路径和迁移步骤见 [Daily Automation](DAILY-AUTOMATION.md)。
+跨游戏的统一入口、共享账本路径和迁移步骤见 [Daily Automation](DAILY-AUTOMATION.md)。 方舟和少前 2 先按[原生 MAA 路线](MAA-NATIVE-DAILY.md)执行和验收，旧 PC 分支不作默认回退。
 
 默认路线请先读 [MuMu 三游戏固定清单](MUMU-DAILY.md) 和 [证据命令](MUMU-EVIDENCE.md)。下文说明已有阶段和审计；少前2与终末地的 Win32 命令是显式 PC 旧路径，MuMu 阻塞时不要运行。
 

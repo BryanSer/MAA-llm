@@ -11,7 +11,7 @@ from project_paths import config_path, local_config_dir, runtime_root
 
 ROUTES = {
     "arknights": ("mumu", "prepare_game.py", "runner.py", "ark_operations_v2.py"),
-    "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py", "gf2_source.py"),
+    "gf2": ("mumu", "gf2_locked.py", "mumu_guest.py", "mumu_daily.py", "gf2_source.py", "gf2_native.py"),
     "endfield": ("cloud", "workflow.py", "endfield_cloud.py"),
 }
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -30,6 +30,9 @@ def plan(game=None):
     return {
         "order": list(ROUTES),
         "handoff":"MuMu Arknights -> MuMu GF2 -> MaaEnd CloudWeb",
+        "native_first": {"runbook":"docs/MAA-NATIVE-DAILY.md",
+                         "gf2_alternatives":"python scripts/workflow.py plan --game gf2",
+                         "boundary":"Native execution and independently verified outcomes are separate."},
         "endfield_daily": {"phases":[step["id"] for step in cloud_steps], "source_plan":"python scripts/endfield_cloud.py plan", "activity_goal":native["activity_goal"],
             "claimed_tiers":native["claimed_tiers"], "monitoring_terminals":native["native"]["environment-monitoring"]["terminals"],
             "credit_targets":list(extra["credit_items"]), "valley_gifts":list(extra["gifts"]),
@@ -48,8 +51,25 @@ def plan(game=None):
 
 def gf2_verdict(now):
     # Import after the CLI selects its runtime and profile.
-    from mumu_daily import gf2_daily_completion
-    return gf2_daily_completion(runtime_root(), now)
+    from mumu_daily import binding, gf2_daily_completion
+    from gf2_native import ROOT_NODES, verified_scope
+    from supervised_evidence import Blocked
+    root = runtime_root()
+    verdict = gf2_daily_completion(root, now)
+    bound = binding("gf2")
+    native = {}
+    for phase in ROOT_NODES:
+        try:
+            receipt = verified_scope(root, phase, now, bound)
+        except (Blocked, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            native[phase] = {"status":"unresolved_or_invalid", "reason":str(exc)}
+        else:
+            if receipt is not None:
+                native[phase] = receipt
+    # Scope receipts are useful to report but do not replace the independent
+    # daily completion gate, especially the reward tiers and weekly progress.
+    verdict["native_evidence"] = native
+    return verdict
 
 
 def workflow_status(game, now):

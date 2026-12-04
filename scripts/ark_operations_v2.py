@@ -14,7 +14,7 @@ import ark_plan as original # Import before isolated child patches runner plan.
 from project_paths import runtime_root
 ROOT = runtime_root()
 REWARD_REVIEW_POLICY = 'daily-weekly-mail-v1'
-STAGES = {'recruit': 'Recruit', 'infrast': 'Infrast', 'final-awards': 'Award'}
+STAGES = {'recruit': 'Recruit', 'infrast': 'Infrast', 'mall': 'Mall', 'final-awards': 'Award'}
 FINAL_REWARD_SCREENS = ('daily', 'weekly', 'mail')
 
 
@@ -216,7 +216,7 @@ def execute_child(argv,log,timeout,on_pid):
 
 
 
-def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None):
+def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,stage_name=None,*,native_home=False):
 
  c=base.load_config(config)
  from ark_recruit_refill import read_policy
@@ -226,15 +226,21 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
  if not execute:return {'mode':'plan_only','tasks':plan},0
 
- if not home_reviewed:raise RuntimeError('Verify current Arknights home before --home-reviewed')
+ if native_home and (home_reviewed or home_evidence):raise RuntimeError('Choose native Home or manual evidence, not both')
+ if not native_home and not home_reviewed:raise RuntimeError('Verify current Arknights home before --home-reviewed')
 
  if c.get('ready') is not True:raise RuntimeError('Config not ready')
 
- proof=home_proof(home_evidence)
+ proof=None if native_home else home_proof(home_evidence)
 
  with base.exclusive_lock(ROOT/'state'/'pipeline.lock'):
 
-  stop_check();proof=home_proof(home_evidence)
+  stop_check()
+  if native_home:
+   if not resume:guard(stage_name)
+   base.preflight(c,False)
+   proof=check_native_home(c)
+  else:proof=home_proof(home_evidence)
 
   if resume:
 
@@ -272,11 +278,16 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
   try:
 
-   base.preflight(c,False);base.screenshot(c,folder/('resume-before.png' if resume else 'before.png'))
+   if not native_home:base.preflight(c,False)
+   base.screenshot(c,folder/('resume-before.png' if resume else 'before.png'))
 
    for i in range(start,len(plan)):
 
-    if i==start:home_proof(home_evidence)
+    if i==start:
+     if native_home:
+      if not 0<=time.time()-proof["observed_epoch"]<=45:
+       raise RuntimeError("Native home verification expired before submission")
+     else:home_proof(home_evidence)
 
     stop_check();task=plan[i];stage=folder/(str(i)+'-'+task['type']);active=record['tasks'][i]
 
@@ -318,6 +329,74 @@ def run(config,execute=False,home_reviewed=False,resume=None,home_evidence=None,
 
   return record,code
 
+
+
+NATIVE_HOME_TASK={"type":"Custom","params":{"task_names":["Home"]}}
+
+
+def native_home_worker(config,taskfile,directory):
+    c=base.load_config(config)
+    if (base.read_json(taskfile)!=NATIVE_HOME_TASK or c.get("ready") is not True
+            or c.get("expected_version")!="v6.22.0"):
+        raise RuntimeError("Only the fixed pinned native Home recognizer is allowed")
+    stop_check()
+    # Refuse resources that could turn the read-only stock Home node into an action.
+    from ark_native_evidence import validate_home_resources
+    validate_home_resources(Path(c["maa_dir"]))
+    base.make_plan=lambda _: [NATIVE_HOME_TASK]
+    return base.worker(config,taskfile,directory)
+
+
+def check_native_home(c):
+    from ark_native_evidence import home_terminal
+    directory=ROOT/"runs"/("ark-home-native-"+uuid.uuid4().hex)
+    directory.mkdir(parents=True)
+    cfg=directory/"config.json"
+    # Establish a tight worker deadline without changing the gameplay config.
+    base.atomic_json(cfg,dict(c,task_timeout_seconds=45))
+    base.atomic_json(directory/"task.json",NATIVE_HOME_TASK)
+    with (directory/"worker.log").open("xb") as out:
+        code=execute_child([sys.executable,str(Path(__file__).resolve()),"--native-home-worker",
+              "--config",str(cfg),"--taskfile",str(directory/"task.json"),"--directory",str(directory)],
+              out,45,lambda _:None)
+    if code!=0:
+        raise RuntimeError("MAA could not positively recognize an Arknights homepage, no operation submitted")
+    proof=evidence.validate(directory,cfg,NATIVE_HOME_TASK,c["expected_version"])
+    recog=home_terminal(directory/"events.jsonl",proof)
+    return {"source":"maa_native_home_template","path":str(directory),
+            "proof":proof,"home_match":recog,"observed_epoch":time.time(),"reviewed_at":base.now()}
+
+
+def native_report(summary=None,stage=None):
+    from ark_native_evidence import summarize
+    loaded=bound_summary(summary,stage)
+    if loaded is None:
+        return {"status":"not_attempted","stage":stage,"game_action_performed":False}
+    path,record=loaded
+    folder=path.parent
+    cfg=folder/"config.json"
+    if evidence.sha(cfg)!=record.get("config_sha256"):
+        raise RuntimeError("Config receipt changed")
+    config=base.read_json(cfg)
+    plan=make_plan(config)
+    if len(plan)!=len(record.get("tasks",[])):
+        raise RuntimeError("Plan/receipt length mismatch")
+    results={}
+    for idx,(task,item) in enumerate(zip(plan,record["tasks"])):
+        kind=task["type"]
+        evidence_dir=folder/f"{idx}-{kind}"
+        if item.get("type")!=kind or evidence.sha(evidence_dir/"task.json")!=item.get("task_sha256"):
+            raise RuntimeError("Task receipt changed")
+        if item.get("status")!="complete":
+            results[kind]={"status":item.get("status","unknown")}
+            continue
+        stored=base.read_json(evidence_dir/"worker-state.json")
+        if stored.get("status")!="complete" or stored.get("evidence")!=item.get("evidence") or not stored.get("evidence"):
+            raise RuntimeError("Worker receipt missing or changed")
+        proof=evidence.validate(evidence_dir,cfg,task,config["expected_version"],item["evidence"])
+        results[kind]=summarize(kind,evidence_dir/"events.jsonl",proof,task)
+    return {"status":"native_evidence_report","stage":stage,"summary":str(path),"tasks":results,
+            "game_action_performed":False}
 
 
 def bound_worker(config,taskfile,directory):
@@ -405,6 +484,9 @@ def main():
 
  p=argparse.ArgumentParser();p.add_argument('--config',default=str(config_path('ark-operations-v2.json')));p.add_argument('--execute',action='store_true');p.add_argument('--home-reviewed',action='store_true');p.add_argument('--worker',action='store_true');p.add_argument('--taskfile');p.add_argument('--directory');p.add_argument('--verify-complete',action='store_true');p.add_argument('--status',action='store_true');p.add_argument('--summary');p.add_argument('--home-evidence');p.add_argument('--resume')
  p.add_argument('--stage',choices=STAGES)
+ p.add_argument('--native-home',action='store_true',help='Verify a current logged-in homepage using native Maa Home template, no navigation')
+ p.add_argument('--native-home-worker',action='store_true',help=argparse.SUPPRESS)
+ p.add_argument('--native-report',action='store_true',help='Read verified native callbacks; no game input or recognition run')
  p.add_argument('--record-final-review',action='store_true',help='Operator attests daily, weekly and mail screens show no claimable rewards')
  for name in FINAL_REWARD_SCREENS:p.add_argument(f'--{name}-evidence')
  a=p.parse_args()
@@ -412,6 +494,10 @@ def main():
  try:
 
   if a.execute:require_execution('arknights')
+  if a.native_home_worker:
+   return native_home_worker(a.config,a.taskfile,a.directory)
+  if a.native_report:
+   print(json.dumps(native_report(a.summary,a.stage),ensure_ascii=False));return 0
   if a.worker:
 
    # Isolated child uses this fixed approved allowlist; base worker still enforces membership,
@@ -433,7 +519,7 @@ def main():
 
   if a.status:print(json.dumps(status(a.summary,a.stage),ensure_ascii=False));return 0
 
-  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage);print(json.dumps(out,ensure_ascii=False));return code
+  out,code=run(a.config,a.execute,a.home_reviewed,a.resume,a.home_evidence,a.stage,native_home=a.native_home);print(json.dumps(out,ensure_ascii=False));return code
 
  except Exception as e:print(json.dumps({'status':'blocked','error':str(e)},ensure_ascii=False));return 2
 

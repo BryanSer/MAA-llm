@@ -420,10 +420,22 @@ def unresolved(root):
 
 
 def guard_replay(root):
+    from gf2_native import guard_pending
+    guard_pending(root)
     if unresolved(root).exists():
         prior = load(unresolved(root))
         need(seal(prior) == prior and prior.get("status") in ("captured_unverified","acknowledged_no_replay"),
              "previous guest input unconfirmed; no new gesture/attempt until reconciled")
+
+
+def guard_native_overlap(root, item, now):
+    """Block an old input path from replaying an isolated native daily phase."""
+    from gf2_native import MANUAL_LEDGER, journal_root
+    from runner import game_day
+    for phase, affected in MANUAL_LEDGER.items():
+        if item in affected:
+            path = journal_root(root)/game_day(now)/f"{phase}.json"
+            need(not path.exists(), "native GF2 already owns this scope; review the original receipt")
 
 
 def acknowledge(root, guest, receipt, reason, reviewed, authorize):
@@ -463,6 +475,7 @@ def gesture(root, guest, action, receipt, xy, *, reviewed, navigation, item, aut
         guard_replay(root)
         activity_end = None
         if item:
+            guard_native_overlap(root,item,utcnow())
             from gf2_zero_stamina import key_format
             from mumu_daily import item_checks, load_record
             item_checks("gf2", item)
