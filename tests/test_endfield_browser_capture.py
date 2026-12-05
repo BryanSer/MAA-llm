@@ -1,10 +1,13 @@
 import base64
 import struct
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from scripts.endfield_browser_capture import grab, selected_page
+from scripts.endfield_browser_capture import grab, run, selected_page
 
 URL = "https://endfield.hypergryph.com/cloud"
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + struct.pack(">II", 1280, 720)
@@ -69,3 +72,28 @@ class EndfieldBrowserCaptureTest(unittest.TestCase):
         for pages in ([foreign], [wanted, wanted]):
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 selected_page([SimpleNamespace(pages=pages)])
+
+
+    def test_read_only_entry_accepts_output_with_spaces_and_unicode(self):
+        page, cdp = fake_page()
+        chromium = Mock()
+        chromium.connect_over_cdp.return_value.contexts = [SimpleNamespace(pages=[page])]
+        factory = Mock()
+        factory.return_value.__enter__ = Mock(return_value=SimpleNamespace(chromium=chromium))
+        factory.return_value.__exit__ = Mock(return_value=False)
+        module = SimpleNamespace(sync_playwright=factory, Error=RuntimeError)
+        with TemporaryDirectory() as tmp, patch.dict(sys.modules, {"playwright.sync_api": module}):
+            out = Path(tmp) / "云终末地 screenshot.png"
+            self.assertEqual(run(9227, out)["mode"], "viewport")
+            self.assertEqual(out.read_bytes(), PNG)
+        chromium.connect_over_cdp.assert_called_once_with("http://127.0.0.1:9227", timeout=8000)
+        chromium.connect_over_cdp.return_value.close.assert_not_called()
+        cdp.send.assert_called_once()
+
+    def test_existing_output_is_not_overwritten(self):
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "existing.png"
+            out.write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                run(9227, out)
+            self.assertEqual(out.read_bytes(), b"keep")
