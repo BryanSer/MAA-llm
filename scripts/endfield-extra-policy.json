@@ -638,6 +638,7 @@
     "gift_discount_label": "^-(100|[1-9][0-9]?)\\s*%$",
     "cargo_quantity_per_depot": 6000,
     "credit_daily_spend": 2000,
+    "credit_min_discount_percent": 75,
     "credit_item_max_price": 400,
     "refresh_costs": [
       80,
@@ -648,6 +649,8 @@
   },
   "credit_items": {
     "Oroberyl": "item_diamond",
-    "ArsenalTicket": "item_gachabyproducts_weapongold"
+    "ArsenalTicket": "item_gachabyproducts_weapongold",
+    "Protoprism": "item_char_skill_level_1_6",
+    "TCreds": "item_gold"
   }
 }

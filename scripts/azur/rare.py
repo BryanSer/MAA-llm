@@ -85,6 +85,7 @@ class Refresh:
         self.client = client
         self.confirmed_switches = 0
         self.hp_by_slot = {}
+        self.label_by_slot = {}
         frame = verify_pair(client, atlas, landing, destination)
         # The cloud game dims all three badges on some mounts. Learn the two
         # current characters' HP readouts while their ground badges are clear.
@@ -102,8 +103,15 @@ class Refresh:
                 hp = max_hp(im) if self.badge(im) == target else None
                 readings.append(hp)
                 return hp is not None and len(readings) >= 2 and readings[-2] == hp
-            frame = client.wait(settled_health, description=f"stable health reading for leader {slot}")
-            self.hp_by_slot[slot] = readings[-1]
+            try:
+                frame = client.wait(settled_health, description=f"stable health reading for leader {slot}")
+                self.hp_by_slot[slot] = readings[-1]
+            except ScreenTimeout:
+                # HP is a fallback on mounts that dim the leader badges. A
+                # legible badge still positively identifies the active slot.
+                frame = client.wait(lambda im: self.badge(im) == target, description="confirmed on-foot leader")
+                self.hp_by_slot[slot] = None
+            self.label_by_slot[slot] = health_label(frame)
         template = runtime_root() / "config" / "azur" / "rare-flight-mount.png"
         recover(client, atlas, frame, record=record_takeoff,
                 template=template if template.is_file() else None)
@@ -123,7 +131,15 @@ class Refresh:
         values = list(self.hp_by_slot.values())
         if None not in values and len(set(values)) == 2:
             hp = max_hp(frame, values)
-            return next((slot for slot, value in self.hp_by_slot.items() if value == hp), None)
+            if hp in values:
+                return next(slot for slot, value in self.hp_by_slot.items() if value == hp)
+        # When both badges dim, match the small health label to the confirmed
+        # on-foot slots. Compression sometimes merges digits even at full HP.
+        label = health_label(frame)
+        scores = sorted(((float((label*ref).sum()),slot) for slot,ref in self.label_by_slot.items()),reverse=True)
+        if len(scores) == 2 and scores[0][0] >= .85 and scores[0][0]-scores[1][0] >= .18:
+            return scores[0][1]
+
 
     def flight_sample(self, frame=None, expected=None):
         """Hover through a transient HUD; return one coherent, input-ready observation."""
@@ -171,6 +187,15 @@ def badge_leader(slots):
     present = sorted(value for value in slots if value)
     if present[1]-present[0] >= 25:
         return slots.index(present[0])+1
+
+
+def health_label(frame):
+    import cv2
+    import numpy as np
+    patch = np.array(frame.convert("L").resize((1280,720)).crop((624,660,684,674)), dtype="float32")
+    patch -= np.median(patch,axis=1,keepdims=True)
+    patch -= cv2.GaussianBlur(patch,(5,5),0)
+    return patch / max(float(np.linalg.norm(patch)),1.)
 
 
 def parse_max_hp(text, known=()):

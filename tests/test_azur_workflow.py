@@ -29,12 +29,15 @@ class AzurWorkflowTest(unittest.TestCase):
              patch("azur.daily_tasks.free_gift",side_effect=step("free-gift")), \
              patch("azur.seeds.buy_seeds",side_effect=step("home-shop")), \
              patch("azur.home_crops.refill_seeds",side_effect=step("home-refill-seeds")), \
+             patch("azur.seed_priority.prioritize_seeds",side_effect=step("home-seed-priority")), \
+             patch("azur.travelogue.travelogue",side_effect=step("travelogue")), \
              patch("azur.home_food.cook_bobo",side_effect=step("home-cook-bobo")), \
              patch("azur.home_food.fill_bobo_trough",side_effect=step("home-feed-bobo")), \
              patch("azur.daily_tasks.activity",side_effect=lambda c,j,k:step(k)()):
             out = azur_workflow.run_daily(Mock(), DAILY)
         self.assertEqual(order,["harvest","home-crop-harvest","free-gift","home-shop","home-refill-seeds",
-                                "home-cook-bobo","home-feed-bobo","daily-activity","weekly-activity"])
+                                "home-seed-priority","home-cook-bobo","home-feed-bobo","daily-activity",
+                                "weekly-activity","travelogue"])
         self.assertEqual(list(out),order)
         self.assertEqual(azur_workflow.main(["daily"])[0]["stages"],order)
         self.assertEqual(azur_workflow.main(["daily","--stage","weekly-activity"])[0]["stages"],["weekly-activity"])

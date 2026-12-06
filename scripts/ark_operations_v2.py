@@ -26,7 +26,10 @@ def make_plan(c):
 
  tasks[0]['params'].update(refresh=True,force_refresh=False,expedite=True,expedite_times=4)
 
- tasks[1]['params'].update(drones='Money',replenish=False)
+ clue_exchange=c.get('infrast',{}).get('clue_exchange',False)
+ if type(clue_exchange) is not bool:raise ValueError('infrast.clue_exchange must be a boolean')
+ tasks[1]['params'].update(drones='Money',replenish=False,
+                           reception_clue_exchange=clue_exchange,reception_send_clue=False)
 
  stage=c.get('operations_stage')
  if stage is not None and stage not in STAGES:raise ValueError('Unknown operations stage')

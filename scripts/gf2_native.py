@@ -198,7 +198,7 @@ def poll(job, root, seconds):
         raise RuntimeError("MaaFramework task failed")
 
 
-def native_session(root, src, guest=None, frame=None, *, controller=None):
+def native_session(root, src, guest=None, frame=None, *, controller=None, classifier=classify):
     install = validate_binding(src)
     from maa.controller import AdbController, CustomController
     from maa.define import MaaAdbInputMethodEnum as Input, MaaAdbScreencapMethodEnum as Capture
@@ -266,7 +266,7 @@ def native_session(root, src, guest=None, frame=None, *, controller=None):
                         if value and re.fullmatch(expression,value):
                             seen[tuple(result.box)]=value
                     return list(seen.values())
-                current.append(classify(phase,scan))
+                current.append(classifier(phase,scan))
             except Exception as exc:
                 current.append(exc)
             return True

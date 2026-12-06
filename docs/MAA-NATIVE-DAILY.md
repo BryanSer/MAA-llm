@@ -26,7 +26,7 @@
 
 ## 明日方舟的实际入口
 
-- 收到已授权的执行请求后，在正常首页使用 `ark_operations_v2.py --stage recruit|infrast|mall|final-awards --execute --native-home`（每次只选一个阶段）。`--native-home` 只匹配已固定的 MAA 首页模板，在实际动作预留前完成，模板失败不发送日常动作。
+- 收到已授权的执行请求后，在正常首页使用 `ark_operations_v2.py --stage recruit|infrast|mall|final-awards --execute --native-home`（每次只选一个阶段）。`--native-home` 只匹配已固定的 MAA 首页模板，在实际动作预留前完成，模板失败不发送日常动作。会客室在 `infrast.clue_exchange=true` 时走 MAA `Infrast` 原生放置与开启流程，`reception_send_clue` 固定为 false；最终以「交流中 / 倒计时」验收，缺线索报告实际缺项。
 - `ark_operations_v2.py --stage <阶段> --native-report` 不连接游戏。它从已封存的 MaaCore 回执提取确认招募、标签刷新、保护标签、设施访问、交付、无人机、信用和邮件模板等正向证据，不再逐帧重读这些回调已说明的动作。回调次数不是消费数或实际库存。
 - 公招最终四槽、基建最终剩余待办和无人机、信用金额/商品实际变动，以及日/周奖励页终态不由这些回调完整暴露。只有这些字段要再走独立证据。奖励三页最终验收不被替换为单个回调。
 

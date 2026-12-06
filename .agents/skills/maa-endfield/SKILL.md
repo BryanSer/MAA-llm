@@ -79,3 +79,10 @@ description: 监督和审计明日方舟终末地 CloudWeb 源码日常与历史
 新版 PC 启动先用 `scripts/endfield_mxu_launch.py plan --transport pc`；确认窗口和正常桌面后按启动器、MaaEnd、原生 LaunchGamePC 顺序执行。提交超时用 `recover` 只读复查，不重发。新版两区回收使用 `scripts/endfield_extras.py --transport pc --mxu --phase recycle --region valleyiv|wuling`，分区独立记录实际奖励和现场无剩余；详见新版兼容流程。
 
 PC 端先用 [终末地生命周期脚本](../../../docs/ENDFIELD-PC-LIFECYCLE.md) 的 `status`、`start`、`exit`，不要直接调用游戏 EXE 或强行结束进程。用户明确要求退出当前游戏可调用 `exit --execute`；全量日常收尾仍保留完整验收条件。默认只复用已启动并核对路径和哈希的 Games.exe 或已运行的游戏，不走旧 Launcher.exe，不自动重弹 UAC。关闭游戏本体后保留启动器与 MaaEnd。UAC 结果、游戏窗口与登录要分别核实；退出未核实就如实报告。
+
+## 云端信用与自然理智
+
+- 信用先领。每架只买嵌晶玉、武库配额，以及至少减 75% 的协议棱柱和折金票。协议圆盘及圆盘组不在清单。每次只提交一个已审核商品；用 card_roi 和 item_name_roi 绑定实际单卡，棱柱和折金票还需卡内 discount_roi，购买弹窗独立核对商品、价格和余额，提交后核对实际扣款。旧「购买任意物品」与稳健刷新回退均禁用。无符合且可买的目标时，按 80/120/160/200 的现行价格与余额/预算逐次刷新，每次都重新审核四种商品。
+- 默认 currency-highest 调原生 ProtocolSpace，T-Creds（锡币之祝）五级、单倍、自然理智、成功场数不限，不走库存检查、不吃药、不耗双倍许可。实机核对关卡和单次消耗，刷到理智低于单次花费才验收；最高档未解锁、战斗失败或未到理智不足，不算完成，不自动降档。保留旧账本，不重放未知提交。
+
+优先固定入口 endfield_cloud.py credit-auto --execute --home-evidence <当前云帧>；credit-plan 是原生 OCR 只读预演。自动脚本负责货架识别、白名单、折扣、选品、刷新条件和每笔扣款核对；LLM 只处理 OCR 不一致、同类第二卡无独立账本、断线、扣款待定和最终汇报。

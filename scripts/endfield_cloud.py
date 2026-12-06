@@ -1,6 +1,6 @@
 """Run one reviewed MaaEnd source task in the official CloudWeb window."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import ctypes
 from ctypes import wintypes
 import json
@@ -14,6 +14,7 @@ import uuid
 from maa_source import PINS, catalog, checkout, definition, verify
 from project_paths import config_path, require_execution, runtime_root
 from endfield_extras import cloud_extra, cloud_extra_request
+import endfield_cloud_navigation as navigation
 from runner import atomic_json, exclusive_lock, game_day
 
 # Workflow step -> Project Interface definition. A supported upstream task can still
@@ -22,14 +23,17 @@ TASKS = {
     "safe-maintenance": "DijiangRewards", "recover-activity-rewards": "DailyRewards",
     "visit-friends": "VisitFriends", "dijiang-cabins": "DijiangRewards",
     "environment-monitoring": "EnvironmentMonitoring", "elastic-sell": "AutoSell",
+    "currency-highest": "ProtocolSpace", "inventory-currency-fallback": "ProtocolSpace",
     "elastic-buy": "AutoStockpile", "inventory": "ProtocolSpace",
     "recycle-valleyiv": "ResourceRecycleStation", "recycle-wuling": "ResourceRecycleStation",
     "close": "CloseGameCloudWeb", "claim-daily-rewards": "DailyRewards",
+    "claim-daily-rewards-post-fight": "DailyRewards",
 }
 FAMILIES = {"tail-": "DeliveryJobs", "transfer-": "DeliveryJobs", "gift-": "AutoStockStaple",
             "credit-": "CreditShoppingN2"}
 IMPLEMENTED = {"safe-maintenance", "recover-activity-rewards", "environment-monitoring", "visit-friends",
-               "dijiang-cabins", "recycle-valleyiv", "recycle-wuling", "inventory", "elastic-buy", "elastic-sell", "claim-daily-rewards"}
+               "dijiang-cabins", "recycle-valleyiv", "recycle-wuling", "inventory", "currency-highest", "inventory-currency-fallback", "elastic-buy", "elastic-sell", "claim-daily-rewards",
+               "claim-daily-rewards-post-fight"}
 
 
 def task_name(step):
@@ -57,16 +61,32 @@ def description(step, index):
             "supervised_journal": step.startswith("transfer-")}
 
 
-def inventory_overrides():
-    """Materialize the fixed inventory policy against the options of the pinned source."""
+def inventory_overrides(*, currency_fallback=False, highest_currency=False):
+    """Materialize the selected currency or legacy inventory options of the pinned source."""
     from maa_source import interface_tasks
     from policy_integrity import read_policy
     root = checkout("endfield") / "assets"
     _, definitions = interface_tasks(root, definition(root / "interface.json"), "CloudWeb")
-    selected = read_policy("endfield-target-inventory-request.json")["options"]
-    if (selected["ProtocolSpaceMode"], selected["ProtocolSpaceUseSpMedication"],
-            selected["ProtocolSpaceObtainModeClaim"]) != ("TargetInventory", "EndTask", "ObtainScaling1"):
-        raise ValueError("Inventory requires natural sanity, one reward and the target inventory")
+    if highest_currency:
+        selected = definition(config_path("endfield-cloud-currency.json"))
+        fixed = {"ProtocolSpaceMode":"ByCount","ProtocolSpaceObtainMode":"ObtainScaling1",
+                 "ProtocolSpaceUseSpMedication":"EndTask","ProtocolSpaceSuccessCount":"ProtocolSpaceSuccessCountUnlimited",
+                 "ProtocolSpaceFailedCount":"ProtocolSpaceFailedCount1","ProtocolSpaceTab":"OperatorProgression",
+                 "OperatorProgression":"T-Creds","ProtocolSpaceLevel":"ProtocolSpaceLevel05"}
+        if selected != fixed:
+            raise ValueError("Cloud currency mode only permits unlimited single natural-sanity tier 5")
+    else:
+        selected = read_policy("endfield-target-inventory-request.json")["options"]
+        if (selected["ProtocolSpaceMode"], selected["ProtocolSpaceUseSpMedication"],
+                selected["ProtocolSpaceObtainModeClaim"]) != ("TargetInventory", "EndTask", "ObtainScaling1"):
+            raise ValueError("Inventory requires natural sanity, one reward and the target inventory")
+        if currency_fallback:
+            selected = dict(selected, ProtocolSpaceMode="ByCount", ProtocolSpaceObtainMode="ObtainScaling1",
+                            ProtocolSpaceSuccessCount="ProtocolSpaceSuccessCount3",
+                            ProtocolSpaceFailedCount="ProtocolSpaceFailedCount1",
+                            ProtocolSpaceTab="OperatorProgression", OperatorProgression="T-Creds",
+                            ProtocolSpaceLevel="ProtocolSpaceLevel01")
+            del selected["SupplyPlanLimits"], selected["ProtocolSpaceObtainModeClaim"]
     result = {}
     def merge(dest, patch):
         for key, value in patch.items():
@@ -105,7 +125,7 @@ def request(step, index, review=None):
         entry = "CloudClaimOneReviewedDaily"
         override = {entry: {"next": ["DailyTaskClaimSingleReward"], "timeout": 1000},
                     "DailyTaskClaimSingleReward": {"next": [], "max_hit": 1}}
-    elif step == "claim-daily-rewards":
+    elif step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
         # Use the source daily list only. Exclude all growth/crafting branches.
         entry = "DailyTaskStart"
         override = {name: {"enabled": False} for name in ("DailyTaskCheckActivityStatus",
@@ -114,10 +134,21 @@ def request(step, index, review=None):
     elif step == "elastic-sell":
         from endfield_extras import cloud_sell_overrides
         override = cloud_sell_overrides()
-    elif step == "inventory":
-        override = inventory_overrides()
+    elif step in ("inventory", "inventory-currency-fallback", "currency-highest"):
+        override = inventory_overrides(currency_fallback=step == "inventory-currency-fallback",
+                                       highest_currency=step == "currency-highest")
+        if step == "currency-highest":
+            # Use the source highest-tier selector. Only the entry control is
+            # ported to CloudWeb OCR; don't pick a lower tier or a different reward.
+            override["ProtocolSpaceEnterSpace"] = navigation.tier_five_patch()["ProtocolSpaceEnterSpace"]
+            # Our caller already schedules the day. The source JSON has all
+            # weekdays off unless the interface materializes its default cases.
+            override["ProtocolSpaceScheduleEnabled"] = {"attach": {
+                day: True for day in ("monday","tuesday","wednesday","thursday","friday","saturday","sunday")
+            }}
     elif step == "safe-maintenance":
         override = json.loads(tasks()[0]["pipeline_override"])
+        override.update(navigation.teleport_patch())
     elif step in ("visit-friends", "dijiang-cabins", "elastic-buy"):
         override = daily_policy()["native"][step]["pipeline_override"]
     elif cloud_extra(step):
@@ -125,13 +156,13 @@ def request(step, index, review=None):
     return entry, override
 
 
-def verify_visual(root, step, image, note, result=None):
+def verify_visual(root, step, image, note, result=None, *, locked=False):
     from endfield_mxu_basic import digest
     day = game_day()
     if not note or not note.strip() or image is None:
         raise ValueError("Supply the observed result and the reviewed image")
-    link = attempt_file(root, day, step)
-    with exclusive_lock(root / "state/pipeline.lock"):
+    link = active_attempt_file(root, day, step)
+    with (nullcontext() if locked else exclusive_lock(root / "state/pipeline.lock")):
         report = json.loads(link.read_text("utf8"))
         if (report["step"], report["game_day"], report["status"]) != (step, day, "awaiting_visual_verification"):
             raise ValueError("No matching completed source task awaiting review")
@@ -148,13 +179,17 @@ def verify_visual(root, step, image, note, result=None):
         if image.stat().st_mtime < (run / "before.png").stat().st_mtime:
             raise ValueError("Observed image predates the task")
         from endfield_cloud_audit import NATIVE_REVIEW
+        if step == "currency-highest":
+            from endfield_cloud_audit import validate_currency
+            validate_currency(result, proof["sha256"])
+            report["result_review"] = result
         if step in NATIVE_REVIEW:
             from endfield_mxu_basic import check_native_review
             check_native_review(root, step, result or {}, day)
             if any(Path(shot["path"]).stat().st_mtime < (run / "before.png").stat().st_mtime for shot in result["screens"].values()):
                 raise ValueError("A scope screenshot predates this task")
             report["result_review"] = result
-        if step == "claim-daily-rewards":
+        if step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
             from endfield_cloud_audit import validate_activity
             validate_activity(result)
             if result.get("evidence_sha256") != proof["sha256"]:
@@ -197,10 +232,49 @@ def attempt_file(root, day, step):
     return root / "state" / f"endfield-cloud-{day}-{step}.attempt.json"
 
 
+def navigation_reconciled(root, day, step=navigation.STEP):
+    original = attempt_file(root, day, step)
+    if not navigation.proof_file(original).is_file():
+        return False
+    navigation.validate(root, original, day, PINS["endfield"][2], step=step)
+    return True
+
+
+def reconciled_credit_label(root, day):
+    original = attempt_file(root, day, navigation.CREDIT_NOOP)
+    if navigation.proof_file(navigation.retry_file(original)).exists():
+        return navigation.credit_card_recovery(root, original, day, PINS["endfield"][2])
+    return None
+
+
+def reconciled_tier_five(root, day):
+    original = attempt_file(root, day, navigation.CURRENCY_NOOP)
+    if navigation.proof_file(navigation.retry_file(original)).exists():
+        return navigation.reconcile_tier_five(root,original,day,PINS["endfield"][2])
+    return None
+
+
+def active_attempt_file(root, day, step):
+    original = attempt_file(root, day, step)
+    if step == navigation.CREDIT_NOOP and reconciled_credit_label(root, day):
+        return navigation.credit_card_path(original)
+    if step == navigation.CURRENCY_NOOP and reconciled_tier_five(root, day):
+        return navigation.tier_five_receipt(original)
+    return navigation.retry_file(original) if step in navigation.RETRYABLE and navigation_reconciled(root, day, step) else original
+
+
 def prior_attempts(root, day, step):
     # Native PC tasks can overlap multiple cloud phases (in particular daily/maintenance).
     state = root / "state"
-    own = attempt_file(root, day, step)
+    own = active_attempt_file(root, day, step)
+    resolved = {attempt_file(root, day, x) for x in navigation.STEPS
+                if navigation_reconciled(root, day, x) and (x != step or x in navigation.RETRYABLE)}
+    credit_label = reconciled_credit_label(root, day)
+    if credit_label:
+        resolved.add(credit_label)
+    currency_navigation = reconciled_tier_five(root,day)
+    if currency_navigation:
+        resolved.add(currency_navigation)
     old = []
     for p in state.glob(f"endfield*{day}*"):
         if not p.is_file() or p.name.startswith("endfield-cloud-"):
@@ -238,6 +312,8 @@ def prior_attempts(root, day, step):
             old.append(coordinated)
     unresolved = []
     for other in state.glob(f"endfield-cloud-{day}-*.attempt.json"):
+        if other in resolved:
+            continue
         if other != own and json.loads(other.read_text("utf8")).get("status") not in ("visually_verified", "observed"):
             unresolved.append(other)
     return [*old, *unresolved, *([own] if own.exists() else [])]
@@ -354,11 +430,20 @@ def checked_extra(root, step, review):
     attempted(plan, root)
     history = []
     for record in cloud_attempts(root, plan["game_day"]):
+        if (record.get("step") == navigation.CREDIT_NOOP
+                and record.get("status") == "awaiting_visual_verification"
+                and navigation_reconciled(root, plan["game_day"], navigation.CREDIT_NOOP)):
+            original = json.loads(attempt_file(root, plan["game_day"], navigation.CREDIT_NOOP).read_text("utf8"))
+            if record == original:
+                continue
+        label_failure = reconciled_credit_label(root, plan["game_day"])
+        if label_failure and record == json.loads(label_failure.read_text("utf8")):
+            continue
         if "extra" in record:
             if record["status"] not in ("visually_verified", "observed"):
                 raise ValueError("A prior cloud transaction is unresolved")
             history.append(record["extra"])
-    cost = preflight_budget(plan, review, root, cloud_records=history)
+    cost = preflight_budget(plan, review, root, cloud_records=history, cloud_policy=True)
     return {key: plan[key] for key in ("phase", "region", "unit", "cycle")} | {"review": review, "reserved_cost": cost}
 
 
@@ -519,6 +604,9 @@ def bind_source_tasker(src, root, run, profile, stack, *, use_agents=True):
 INSPECTION_ENTRIES = {
     "world": "SceneAnyEnterWorld",
     "friends": "SceneEnterMenuFriendsList",
+    "credit": "CreditShoppingMain",
+    "map": "SceneEnterMapAny",
+    "currency-tier": "ProtocolSpaceSchedule",
     "outskirts": "EnvironmentMonitoringGoToOutskirtsMonitoringTerminal",
     "marker-stone": "EnvironmentMonitoringGoToMarkerStoneMonitoringTerminal",
 }
@@ -568,6 +656,14 @@ def inspect_page(root, src, page, review=None):
                 "[JumpBack]__ScenePrivateCloudWebLogin","[JumpBack]__ScenePrivateLogin",
                 "[JumpBack]__ScenePrivateLoginMonthlyPassConfirm","[JumpBack]SceneWaitLoadingExit",
                 "[JumpBack]__ScenePrivateWhiteScreen1"]}
+        if page == "currency-tier":
+            entry, choices = request("currency-highest",catalog("endfield"))
+            overrides.update(choices)
+            selected = overrides["ProtocolSpaceLevelChoose"]
+            overrides["ProtocolSpaceLevelChoose"] = {**selected,"next":[]}
+        if page == "credit":
+            # Use only the official shop tab navigation; never claim or buy during inspection.
+            overrides["CreditShoppingInShop"] = {"next": []}
         job = tasker.post_task(entry, overrides)
         try:
             deadline = time.monotonic() + 180
@@ -593,8 +689,36 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
             raise ValueError("Use the current pre-submission review and matching screen")
     today = game_day()
     prior = prior_attempts(root, today, step)
-    receipt = attempt_file(root, today, step)
+    if step == "inventory-currency-fallback":
+        if not navigation_reconciled(root, today, navigation.INVENTORY):
+            raise ValueError("Fixed currency fallback requires proof that target-inventory failed before combat")
+        if (not isinstance(transaction, dict) or transaction.get("stock_verified") is not True
+                or type(transaction.get("currency_stock")) is not int
+                or not 0 <= transaction["currency_stock"] < 3_580_000
+                or transaction.get("fixed_level_one_single_natural_only") is not True):
+            raise ValueError("Review actual currency stock and the narrow natural-sanity fallback")
+        original = attempt_file(root, today, navigation.INVENTORY)
+        stock_frame = navigation.artifacts(root, original, today, PINS["endfield"][2], navigation.INVENTORY) / "after.png"
+        if transaction.get("stock_evidence_sha256") != digest(stock_frame):
+            raise ValueError("Currency review must refer to the original progression inventory frame")
+    if step == "claim-daily-rewards-post-fight":
+        from endfield_cloud_audit import checked_step
+        if (checked_step(root, today, "claim-daily-rewards", include_post_fight=False) != "partial_activity"
+                or not any(attempt_file(root, today, phase).exists() and checked_step(root, today, phase) == "verified"
+                           for phase in ("currency-highest", "inventory-currency-fallback"))):
+            raise ValueError("Need initial partial rewards and a verified fallback fight before the last claim")
+    receipt = active_attempt_file(root, today, step)
+    if step == navigation.CURRENCY and navigation_reconciled(root, today, step):
+        entry = navigation.CURRENCY_READY
+        overrides.update(navigation.currency_entry_patch())
+    if (step == navigation.CREDIT_NOOP and navigation_reconciled(root, today, step)
+            and transaction.get("screen") != "shelf"):
+        overrides.update(navigation.credit_item_patch())
     recovery = None
+    if step == navigation.CREDIT_NOOP and receipt == navigation.credit_card_path(attempt_file(root, today, step)):
+        if transaction.get("screen") != "shelf" or not transaction.get("card_roi"):
+            raise ValueError("The final safe retry needs a reviewed card and native shelf click")
+        recovery = {"known_no_purchase": digest(reconciled_credit_label(root, today))}
     if finish_form:
         if step != "elastic-sell" or recover_valley:
             raise ValueError("Choose one sell continuation")
@@ -607,6 +731,9 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
                                               "[JumpBack]AutoSellExecuteValleyIVMain", "AutoSellFinish"]}
     elif prior:
         raise ValueError("Existing same-day attempt requires review: " + ", ".join(p.name for p in prior))
+    if step == navigation.CURRENCY_NOOP and receipt == navigation.tier_five_receipt(attempt_file(root,today,step)):
+        entry = navigation.TIER_FIVE_ENTRY
+        overrides.update(navigation.tier_five_patch())
     run = root / "runs" / ("endfield-cloud-" + uuid.uuid4().hex)
     run.mkdir(parents=True)
     with ExitStack() as stack:
@@ -615,7 +742,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         overrides.update(free_cloud_start(src))
         # Source-only overrides must resolve against the combined CN and CloudWeb resources.
         unknown = set(overrides) - set(res.node_list) - {"CloudClaimOneReviewedDaily", "CloudSellSingleStock", "CloudSellReviewedOnce", "CloudPreviousSessionSaving",
-                                           "CloudSellCapReadyValleyIV", "CloudSellCapReadyWuling"}
+                                           "CloudSellCapReadyValleyIV", "CloudSellCapReadyWuling", navigation.CLOUD_CONFIRM,
+                                           navigation.CURRENCY_READY, navigation.TIER_FIVE_ENTRY}
         if extra:
             unknown = {name for name in unknown if not name.startswith("Dot")}
         if unknown:
@@ -629,6 +757,8 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
         report = {"game_day": today, "step": step, "entry": entry, "controller": "CloudWeb",
                   "commit": PINS["endfield"][2], "run": str(run), "before_sha256": digest(before),
                   "status": "submitting"}
+        if step == "inventory-currency-fallback":
+            report["currency_fallback_review"] = transaction
         if recovery:
             report["recovery"] = recovery
         if extra:
@@ -656,9 +786,9 @@ def run_task(root, src, step, review, transaction=None, *, recover_valley=False,
     return report
 
 
-def observe_extra(root, step, review):
+def observe_extra(root, step, review, *, locked=False):
     from endfield_extras import NO_ACTION, OUTCOMES
-    with exclusive_lock(root / "state/pipeline.lock"):
+    with (nullcontext() if locked else exclusive_lock(root / "state/pipeline.lock")):
         today = game_day()
         if prior_attempts(root, today, step):
             raise ValueError("Read existing same-day attempts before observing")
@@ -676,7 +806,7 @@ def observe_extra(root, step, review):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe"))
+    p.add_argument("action", choices=("plan", "describe", "launch", "close", "capture", "inspect", "run", "status", "audit", "verify", "observe", "reconcile-navigation", "reconcile-credit-label", "reconcile-tier-five", "credit-plan", "credit-auto", "currency-check", "currency-auto"))
     p.add_argument("--step", default="recover-activity-rewards")
     p.add_argument("--home-evidence", type=Path)
     p.add_argument("--review", type=Path)
@@ -704,6 +834,35 @@ def main(argv=None):
             report = status(runtime_root(), game_day())
         elif a.action == "observe":
             report = observe_extra(shared_root(), a.step, transaction)
+        elif a.action == "reconcile-tier-five":
+            root = shared_root()
+            require_execution("endfield")
+            if not a.execute:
+                raise ValueError("Review the original tier-five entry frame")
+            with exclusive_lock(root / "state/pipeline.lock"):
+                day = game_day()
+                navigation.reconcile_tier_five(root,attempt_file(root,day,navigation.CURRENCY_NOOP),
+                                               day,PINS["endfield"][2],a.home_evidence,atomic_json)
+                report = {"status":"reconciled_tier_five_no_entry"}
+        elif a.action == "reconcile-credit-label":
+            root = shared_root()
+            require_execution("endfield")
+            if not a.execute:
+                raise ValueError("Explicit review of unchanged stock and balance required")
+            with exclusive_lock(root / "state/pipeline.lock"):
+                day = game_day()
+                original = attempt_file(root, day, navigation.CREDIT_NOOP)
+                navigation.credit_card_recovery(root, original, day, PINS["endfield"][2], a.home_evidence, atomic_json)
+                report = {"status": "reconciled_label_click_no_confirmation"}
+        elif a.action == "reconcile-navigation":
+            root = shared_root()
+            require_execution("endfield")
+            if not a.execute or a.step not in navigation.STEPS:
+                raise ValueError("Reconciliation requires explicit navigation recovery execution scope")
+            with exclusive_lock(root / "state/pipeline.lock"):
+                day = game_day()
+                report = navigation.persist(root, attempt_file(root, day, a.step), day, PINS["endfield"][2], atomic_json, step=a.step,
+                                            reviewed_after=a.home_evidence)
         elif a.action == "verify":
             report = verify_visual(shared_root(), a.step, a.home_evidence, a.observation, transaction)
         elif a.action in ("describe", "plan"):
@@ -744,6 +903,51 @@ def main(argv=None):
                                 raise RuntimeError("CloudShell did not become ready for game entry")
                             time.sleep(.2)
                         report.update(inspect_page(root,src,"world"))
+                elif a.action in ("currency-auto", "currency-check"):
+                    from endfield_cloud_shopping import native_read, read_currency
+                    from endfield_mxu_basic import digest
+                    if not a.home_evidence:
+                        raise ValueError("Supply a fresh game frame for this session")
+                    if a.action == "currency-auto":
+                        attempt = run_task(root,src,"currency-highest",a.home_evidence)
+                        if attempt.get("status") != "awaiting_visual_verification":
+                            raise ValueError("Currency run did not settle; inspect original before retrying")
+                        observed = Path(attempt["run"])/"after.png"
+                        page = inspect_page(root,src,"currency-tier",observed)
+                        evidence = root/"evidence"/("endfield-tier-five-final-"+uuid.uuid4().hex+".png")
+                        evidence.write_bytes(Path(page["screen"]).read_bytes())
+                    else:
+                        evidence = a.home_evidence
+                    _, facts = native_read(root,src,read_currency,saved_screen=evidence)
+                    facts["evidence_sha256"] = digest(evidence)
+                    if a.action == "currency-auto":
+                        report = verify_visual(root,"currency-highest",evidence,"Native tier-five and remaining sanity OCR",
+                                               facts,locked=True)
+                    else:
+                        report = {"status":"recognized","sanity":facts,"game_action_performed":False}
+                elif a.action == "credit-auto":
+                    from endfield_cloud_shopping import auto_shop
+                    if not a.home_evidence:
+                        raise ValueError("Supply a current session screen to enter the credit shop")
+                    credit_review = attempt_file(root,game_day(),"credit-review")
+                    blockers = [x for x in prior_attempts(root,game_day(),"credit-review")
+                                if x!=credit_review or json.loads(x.read_text("utf8")).get("status")!="observed"]
+                    if blockers:
+                        raise ValueError("Unsettled game action; do not navigate to the credit shelf")
+                    view = inspect_page(root,src,"credit",a.home_evidence)
+                    if view["status"]!="page_reached":
+                        raise ValueError("MaaEnd did not reach the credit shelf")
+                    report = auto_shop(root,src)
+                elif a.action == "credit-plan":
+                    from endfield_cloud_shopping import native_shelf, decide
+                    path, shelf = native_shelf(root, src, saved_screen=a.home_evidence)
+                    from endfield_extras import policy
+                    records = cloud_attempts(root, game_day())
+                    spent = sum(r.get("extra", {}).get("reserved_cost", 0) for r in records
+                                if r.get("step","").startswith("credit-") and r.get("status") in ("visually_verified","observed"))
+                    report = {"status":"planned", "screen":str(path), "shelf":shelf,
+                              "decision":decide(shelf, max(0, policy()["limits"]["credit_daily_spend"]-spent)),
+                              "game_action_performed":False}
                 elif a.action == "inspect":
                     if not a.page or not a.home_evidence:
                         raise ValueError("Supply the target page and a current reviewed CloudWeb frame")

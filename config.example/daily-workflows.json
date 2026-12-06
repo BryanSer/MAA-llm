@@ -18,7 +18,7 @@
           "adapter": "cloud"
         },
         {
-          "id": "inventory",
+          "id": "currency-highest",
           "adapter": "cloud"
         },
         {
@@ -122,6 +122,14 @@
           "adapter": "cloud"
         },
         {
+          "id": "credit-Protoprism-0",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-TCreds-0",
+          "adapter": "cloud"
+        },
+        {
           "id": "credit-refresh-0",
           "adapter": "cloud"
         },
@@ -131,6 +139,14 @@
         },
         {
           "id": "credit-ArsenalTicket-1",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-Protoprism-1",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-TCreds-1",
           "adapter": "cloud"
         },
         {
@@ -146,6 +162,14 @@
           "adapter": "cloud"
         },
         {
+          "id": "credit-Protoprism-2",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-TCreds-2",
+          "adapter": "cloud"
+        },
+        {
           "id": "credit-refresh-2",
           "adapter": "cloud"
         },
@@ -158,6 +182,14 @@
           "adapter": "cloud"
         },
         {
+          "id": "credit-Protoprism-3",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-TCreds-3",
+          "adapter": "cloud"
+        },
+        {
           "id": "credit-refresh-3",
           "adapter": "cloud"
         },
@@ -167,6 +199,14 @@
         },
         {
           "id": "credit-ArsenalTicket-4",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-Protoprism-4",
+          "adapter": "cloud"
+        },
+        {
+          "id": "credit-TCreds-4",
           "adapter": "cloud"
         },
         {

@@ -92,8 +92,29 @@ python scripts/workflow.py step --game endfield --step recover-activity-rewards 
 
 若完整任务误把动画帧识别为空，先检查原 run 的 sell-nodes.jsonl、截图和源请求。`endfield_cloud.py run --step elastic-sell --recover-valley-scan --execute --home-evidence <PNG>` 只识别已证实成交前中止的谷地场景并保留独立续跑回执。若所有物资已比价、仅一项达标但滑条读取上限失败，在对应出售页人工核准数量及总价后可使用 `--finish-reviewed-sell --review <表单JSON>` 替代 `--recover-valley-scan`。表单需提供 region、item、price_band、unit_price、stock、balance、cap、quantity；源码复核分档、实时界面与原账本后只提交一次。终态不明或已有成交时按原记录恢复。
 
+### 帝江号云端传送确认失败
+
+`safe-maintenance` 优先使用 MaaEnd 原确认节点。若在帝江号页面，新增后备节点须同时识别地图、帝江号标题、协议传送点和右下角「传送」才允许点击；不降低通用按钮阈值，不影响其他场景。实机已确认一次替代节点成功传送，产物、会客室线索分别到账。
+
+仅当原始 `safe-maintenance` 报告是固定版本、同日的 `recognition_timeout`，且完整框架动作链证明只点了地图和选点，尚未传送或点击任何领取时，执行 `endfield_cloud.py reconcile-navigation --step safe-maintenance --execute`。工具核对原始请求和首尾帧、保留原回执、另写证明，随后只允许一次新鲜画面的补跑；与此无关的阶段不再被原导航失败拦下。部分领取、动作未终结、丢失证据或第二次提交失败必须保留拦截，不能删账。 若库存规划在进入背包后因 `SyncItemDataRunFull` 失败，且完整证据只有菜单和同步动作，`--step inventory` 可解除对独立阶段的拦截；库存仍记失败，同一入口不自动重跑，也不绕开库存策略消耗理智。 环境监测若确认为「水竹铃」传送识别后终止，首墩仍有未收录项且主任务已结束，可传原始失败后截图用 `--step environment-monitoring --home-evidence <after.png>` 记录部分结果。只放行独立阶段，不重跑整项、不通过每日完成门禁。
+
+历史有界补刷（不再是默认策略）：仅在上述库存预战失败已证实、原培养素材页审核通用货币低于配置目标时，使用 `endfield_cloud.py run --step inventory-currency-fallback --execute --home-evidence <当前云画面> --review <库存审核JSON>`。审核记录真实 `currency_stock`、`stock_evidence_sha256`（原库存失败后帧哈希），并显式确认 `stock_verified`、`fixed_level_one_single_natural_only`。MaaEnd 只选通用货币 I，最多三次成功或首次失败即停，单倍自然理智、不使用药或双倍券。保留独立记录，不把补刷等同于按库存全套完成。若先领过部分日活，则补刷验收后只允许一次独立 `claim-daily-rewards-post-fight`，再核对活跃和档位。 云端「进入协议空间」的按钮检测失败若有完整未入场动作链，可凭原失败画面解析并从同一锡币之祝一级页一次性恢复；确认同时识别关卡标题、40 理智和完整按钮文字，成功进场后不再重放。
+
+信用商店可用 `inspect --page credit` 只查看，不领不买。第一轮武库配额仅在原始识别任务全程无点击、货架和余额不变时支持一次 OCR 补救。补救仍必须经过原商品、价格和余额校验。报价或购买结果未得到验收时保留原记录和后续刷新门禁。
+
 每次提交前创建共享游戏日的独占 attempt，会话、资源或任务失败均保留原结果。回调结束后仍要核对实际画面。部分完成时可在当前空闲画面审核后调用 `close --mode execute` 对应的 workflow 步骤，附 `--home-evidence` 与 `--partial-close-reason`。收尾只记录云窗口退出。
 
 ## 本次实测范围
 
 Windows 上已从源码构建 MaaCore、MaaEnd CloudShell 以及 Go/C++ 代理，并用少前 2 的上游安装器装配源码任务。已使用 CloudShell、CloudWeb 真实控制器和同提交的领奖节点完成一次云端日常领取，并独立检查游戏内活跃度变化。在已解锁的同用户 RDP 上，单条 prepare_game 命令从无 CloudShell 进程启动至帝江号大世界，正常返回场景截图；生产和线索快收分别核对了奖励页。好友余量及两个环境监测终端另经云端导航观察，同日原业务回执保留其实际执行路线。另在真实云会话中对两区运行 AutoSell，一个地区触线停卖，另一区的合格商品经监督调量并调用源码节点实际出售；核对了成功弹窗、库存减少数量和精确余额增量。源码调用覆盖与整套日常实机验收分别报告。个人回执、截图及账号配置仅保存在本地运行目录。
+
+## 终末地云端：信用和自然理智
+
+- 信用先领：按原生区域分别识别「收取信用」和「无待领取信用」，不识别不点击或刷新；领取后同时核对状态改变与余额增量。每架只买嵌晶玉、武库配额，以及至少减 75% 的协议棱柱和折金票。协议圆盘、协议圆盘组和协议棱柱组不在清单。每次只提交一个已审核商品；用 card_roi 和 item_name_roi 绑定实际单卡，棱柱和折金票还需卡内 discount_roi，购买弹窗独立核对商品、价格和余额，提交后核对实际扣款。旧「购买任意物品」与稳健刷新回退均禁用。无符合且可买的目标时，按 80/120/160/200 的现行价格、余额和每日信用预算逐次刷新；云端白名单商品不沿用旧 PC 的 400 单品价格上限，每次都重新审核四种商品。
+- 默认 currency-highest 调原生 ProtocolSpace，T-Creds（锡币之祝）五级、单倍、自然理智、成功场数不限，不走库存检查、不吃药、不耗双倍许可。实机核对关卡和单次消耗，刷到理智低于单次花费才验收（审核字段 tier、reward、sanity_cost、sanity_remaining、single_reward_verified、evidence_sha256）；最高档未解锁、战斗失败或未到理智不足，不算完成，不自动降档。保留旧账本，不重放未知提交。
+
+### 原生识别替代逐架人工判断
+
+从当前已核对的云画面执行 endfield_cloud.py credit-auto --execute --home-evidence <PNG>。读取固定 1280×720 卡位；MaaFramework OCR 识别商品全名、在售状态、折扣与当前价格，Python 只执行白名单、优先级、余额、预算和刷新次数判断。点击与弹窗再次识别仍走原生 MaaEnd 节点。每次购后复核同卡售罄和精确扣款；刷新复核货架更新、次数及扣款；未知就保留原始回执停止。商品没有证据、不够钱、继续任务、不该重发的情况各自判定，不交 LLM 逐卡决定。出现同架同类第二件时停止，直到扩展逐卡交易账本，不能把该货架当作已清空。credit-plan 只读识别当前货架，也可传 --home-evidence 在已存游戏截图回归，绝不提交动作。
+
+currency-auto --execute --home-evidence <当前云帧> 封装原生五级出击、结算、返回钱本页和 Maa OCR 理智验收；出击结束不会单凭成功回调报完成。currency-check 可读取已经到达的五级详情页，不进行出击。

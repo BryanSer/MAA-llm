@@ -1,0 +1,472 @@
+"""Narrow recovery for a CloudWeb Dijiang navigation-only failure."""
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+
+from endfield_mxu_basic import digest
+
+STEP = "safe-maintenance"
+ENTRY = "DijiangRewards"
+FAILED_NODE = "__ScenePrivateMapDijiangEnterTeleport"
+CLOUD_CONFIRM = "DotCloudDijiangTeleportConfirm"
+NAVIGATION = {
+    ENTRY: "DoNothing", "SceneEnterMenuDijiangControlNexus": "DoNothing",
+    "SceneEnterWorldDijiang": "Custom", "SceneEnterMapAny": "DoNothing",
+    "__ScenePrivateWorldEnterMapAny": "Custom", "__ScenePrivateAnyEnterMapSuccess": "DoNothing",
+    "__ScenePrivateMapAnyEnterWorldDijiang": "DoNothing",
+    "__ScenePrivateMapAnyEnterMapDijiang": "DoNothing",
+    "__ScenePrivateMapNotDijiangEnterMapDijiang": "Click",
+    "__ScenePrivateMapAnyEnterMapDijiangSuccess": "DoNothing", FAILED_NODE: "Click",
+}
+INVENTORY = "inventory"
+INVENTORY_ENTRY = "ProtocolSpaceSchedule"
+INVENTORY_NODES = dict([
+    (INVENTORY_ENTRY, "DoNothing"), ("ProtocolSpaceScheduleEnabled", "DoNothing"),
+    ("SupplyPlanMain", "Custom"), ("SyncItemData", "DoNothing"),
+    ("SyncItemDataBegin", "DoNothing"), ("SceneEnterMenuValuablesProgressionTab", "DoNothing"),
+    ("SceneEnterMenuValuables", "DoNothing"), ("SceneAnyEnterWorld", "DoNothing"),
+    ("__ScenePrivateAnyExit", "ClickKey"), ("__ScenePrivateAnyEnterWorldSuccess", "DoNothing"),
+    ("__ScenePrivateWorldEnterMenuValuables", "DoNothing"), ("__ScenePrivateWorldEnterMenuList", "Custom"),
+    ("__SceneImageCheck", "DoNothing"), ("__SceneImageCheckDialogIn", "DoNothing"),
+    ("__SceneImageCaptureUid", "Custom"), ("__SceneImageCheckFinishSave", "Custom"),
+    ("__SceneImageCheckFinishExit", "DoNothing"), ("__SceneImageCheckFinishExitSuccess", "DoNothing"),
+    ("__ScenePrivateMenuListEnterMenuValuables", "Custom"),
+    ("__ScenePrivateAnyEnterMenuValuablesWaitExpired", "DoNothing"),
+    ("__ScenePrivateAnyEnterMenuValuablesSuccess", "DoNothing"),
+    ("__ScenePrivateMenuValuablesEnterProgressionTab", "Click"),
+    ("__ScenePrivateAnyEnterProgressionTabSuccess", "DoNothing"),
+    ("SyncItemDataInProgressionTab", "DoNothing"),
+])
+CURRENCY = "inventory-currency-fallback"
+CURRENCY_READY = "DotCloudCurrencyFromReviewedStage"
+CURRENCY_ACTIONS = {
+    "ProtocolSpaceSchedule": "DoNothing", "ProtocolSpaceScheduleEnabled": "DoNothing",
+    "SceneEnterMenuOperationalManualIndex": "DoNothing",
+    "__ScenePrivateMenuOperationalManualEnterIndexTab": "Click",
+    "__ScenePrivateAnyEnterMenuOperationalManualIndexSuccess": "DoNothing",
+    "ProtocolSpaceEntry": "Custom", "ProtocolSpaceOperationalManualOpen": "Custom",
+    "ProtocolSpaceOperationalManualSwitchProtocolSpaceTab": "Click",
+    "ProtocolSpaceOperationalManualFindProtocolSpaceNormalEnable": "Click",
+    "ProtocolSpaceNormalPrepareEnter": "DoNothing", "ProtocolSpaceLevelChoose": "Click",
+}
+
+
+def currency_entry_patch():
+    def ocr(roi, text):
+        return {"recognition": "OCR", "roi": roi, "expected": [text]}
+    return {
+        CURRENCY_READY: {"next": ["ProtocolSpaceEnterSpace"], "timeout": 5000},
+        "ProtocolSpaceEnterSpace": {"recognition": "And", "all_of": [
+            ocr([784, 53, 240, 50], "^锡币之祝$"),
+            ocr([880, 642, 157, 34], "领取奖励消耗.*40"),
+            ocr([1079, 644, 125, 31], "^进入协议空间$")], "box_index": 2}
+    }
+
+
+CREDIT_NOOP = "credit-ArsenalTicket-0"
+
+def credit_item_patch():
+    return {"CreditShoppingPriority1Item": {
+        "recognition": "OCR", "roi": [79, 278, 1120, 21], "expected": ["^武库配额$"]
+    }}
+
+CURRENCY_NOOP = "currency-highest"
+MONITORING = "environment-monitoring"
+STEPS = {STEP: (ENTRY, "dijiang-navigation-only-v1"), INVENTORY: (INVENTORY_ENTRY, "inventory-pre-combat-v1"),
+         MONITORING: ("EnvironmentMonitoringMain", "monitoring-partial-water-chimes-v1"),
+         CURRENCY: (INVENTORY_ENTRY, "currency-confirm-not-submitted-v1"),
+         CREDIT_NOOP: ("CreditShoppingShopping", "credit-arsenal-zero-action-v1"),
+         CURRENCY_NOOP: (INVENTORY_ENTRY, "currency-no-weekdays-no-action-v1")}
+NOOP = {CREDIT_NOOP, CURRENCY_NOOP}
+RETRYABLE = {STEP, CURRENCY, *NOOP}
+EVENT = re.compile(r"^\[([^]]+)\].*?\[Px(\d+)\].*?\[msg=([^]]+)\] \[details=(\{.*\})\]\s*$")
+RELEVANT = {"Tasker.Task.Starting", "Tasker.Task.Failed", "Tasker.Task.Succeeded",
+            "Node.Action.Starting", "Node.Action.Succeeded", "Node.Action.Failed", "Node.PipelineNode.Failed"}
+
+
+def teleport_patch():
+    def ocr(roi, text):
+        return {"recognition": "OCR", "roi": roi, "expected": [text]}
+    return {
+        FAILED_NODE: {"next": ["[JumpBack]__ScenePrivateMapTeleportChoose",
+                               "[JumpBack]__ScenePrivateMapMarkerPanelClose",
+                               "__ScenePrivateMapTeleportConfirm", CLOUD_CONFIRM]},
+        CLOUD_CONFIRM: {
+            "recognition": "And", "all_of": [
+                "__TeleportMapAny", ocr([24, 12, 160, 29], "帝江号"),
+                ocr([947, 46, 200, 37], "^协议传送点$"), ocr([1155, 648, 56, 26], "^传送$")],
+            "box_index": 3, "action": "Click", "max_hit": 1,
+            "pre_wait_freezes": {"time": 120, "target": [1040, 638, 208, 48]},
+            "next": ["[JumpBack]SceneWaitLoadingExit", "[JumpBack]__ScenePrivateMapTeleportTutorialConfirm",
+                     "[JumpBack]__ScenePrivateMapTeleportTutorialNext", "__ScenePrivateMapTeleportSuccess"],
+        },
+    }
+
+
+def proof_file(original):
+    return original.with_suffix(".navigation.json")
+
+
+def retry_file(original):
+    return original.with_name(original.name.replace(".attempt.json", ".recovery.attempt.json"))
+
+
+def artifacts(root, original, day, commit, step=STEP):
+    report = json.loads(original.read_text("utf8"))
+    fields = {"step": step, "game_day": day, "controller": "CloudWeb", "commit": commit, "entry": STEPS[step][0]}
+    if any(report.get(k) != v for k, v in fields.items()) or report.get("status") != ("awaiting_visual_verification" if step in NOOP else "failed"):
+        raise ValueError("No pinned CloudWeb failure to reconcile")
+    run = Path(report["run"]).resolve(strict=True)
+    run.relative_to((root / "runs").resolve(strict=True))
+    for role, filename in (("before", "before.png"), ("after", "after.png"), ("request", "request.json")):
+        if digest(run / filename) != report.get(role + "_sha256"):
+            raise ValueError("Original task artifact changed")
+    saved = json.loads((run / "request.json").read_text("utf8"))
+    if any(saved.get(k) != v for k, v in fields.items()):
+        raise ValueError("Original request scope changed")
+    return run
+
+
+def events_from_log(path, before, after):
+    # Read a bounded suffix of the real framework log, never WebView2 storage.
+    with path.open("rb") as stream:
+        stream.seek(0, 2)
+        stream.seek(max(0, stream.tell() - 32_000_000))
+        lines = stream.read().decode("utf8", errors="replace").splitlines()
+    events = []
+    for line in lines:
+        hit = EVENT.fullmatch(line)
+        if not hit or hit[3] not in RELEVANT:
+            continue
+        stamp = datetime.fromisoformat(hit[1]).timestamp()
+        if before - 2.0 <= stamp <= after + 0.5:
+            events.append([hit[1], int(hit[2]), hit[3], json.loads(hit[4])])
+    return events
+
+
+def validate_trace(events, before, after, step=STEP):
+    minimum = 0 if step == CURRENCY_NOOP else 0.000001
+    if not minimum <= after - before <= (600 if step == MONITORING else 90):
+        raise ValueError("Unexpected task duration")
+    bounds = [i for i, row in enumerate(events) if row[2].startswith("Tasker.Task.")]
+    if len(bounds) != 2:
+        raise ValueError("No single complete task boundary in the framework trace")
+    start, end = (events[i] for i in bounds)
+    err = "Framework trace does not prove a navigation-only failure"
+    if (start[2], end[2], start[1]) != ("Tasker.Task.Starting", "Tasker.Task.Succeeded" if step in NOOP else "Tasker.Task.Failed", end[1]):
+        raise ValueError(err)
+    for key in ("uuid", "task_id", "hash"):
+        if not start[3].get(key) or start[3][key] != end[3].get(key):
+            raise ValueError(err)
+    entry, reason = STEPS[step][0], "recognition_timeout" if step in RETRYABLE else "action_failed"
+    if start[3].get("entry") != entry or end[3].get("entry") != entry or end[3].get("reason") != ("completed" if step in NOOP else reason):
+        raise ValueError(err)
+    if any(not before - 2 <= datetime.fromisoformat(r[0]).timestamp() <= after + .5 for r in events):
+        raise ValueError(err)
+    if step in NOOP:
+        log = events[bounds[0] + 1:bounds[1]]
+        expected = (["CreditShoppingShopping", "CreditShoppingScanItem", "CreditShoppingNothingToBuy"]
+                    if step == CREDIT_NOOP else [INVENTORY_ENTRY, "", "ProtocolSpaceScheduleEnd"])
+        pairs = [("Node.Action.Starting", node) for node in expected]
+        action_ends = [("Node.Action.Succeeded", node) for node in expected]
+        if ([(event, detail.get("name")) for _, pid, event, detail in log] !=
+                [item for pair in zip(pairs, action_ends) for item in pair] or
+                any(pid != start[1] or (detail.get("task_id") == start[3]["task_id"]) != (detail["name"] != "")
+                    or type(detail.get("task_id")) is not int or (event == "Node.Action.Succeeded" and detail.get("action_details", {}).get("action") != "DoNothing")
+                    for _, pid, event, detail in log)):
+            raise ValueError("Credit trace contains an action or is incomplete")
+        if any(log[i][3].get("action_id") != log[i+1][3].get("action_id")
+               or log[i][3].get("task_id") != log[i+1][3].get("task_id")
+               for i in range(0, len(log), 2)):
+            raise ValueError("Credit action chain is incomplete")
+        return
+    if step == CURRENCY:
+        scope = events[bounds[0] + 1:bounds[1]]
+        started, complete, failed = {}, {}, []
+        for _, pid, event, d in scope:
+            key = (d.get("task_id"), d.get("action_id"))
+            name = d.get("name")
+            if pid != start[1] or name not in CURRENCY_ACTIONS:
+                raise ValueError("Unexpected currency navigation event")
+            if event == "Node.Action.Starting":
+                if key in started:
+                    raise ValueError("Duplicate currency action")
+                started[key] = name
+            elif event == "Node.Action.Succeeded":
+                if key in complete or d.get("action_details", {}).get("action") != CURRENCY_ACTIONS[name]:
+                    raise ValueError("Unexpected completed currency action")
+                complete[key] = name
+            elif event == "Node.PipelineNode.Failed":
+                failed.append((d.get("task_id"), name, d.get("reason")))
+            else:
+                raise ValueError("Currency action may have been submitted")
+        if (started != complete or set(started.values()) != CURRENCY_ACTIONS.keys()
+                or failed != [(start[3]["task_id"], "ProtocolSpaceLevelChoose", "recognition_timeout")]):
+            raise ValueError("No proven currency entry recognition-only failure")
+        return
+    if step == MONITORING:
+        scope = events[bounds[0] + 1:bounds[1]]
+        def failed(node, reason, predicate):
+            return any(pid == start[1] and event == "Node.PipelineNode.Failed"
+                       and detail.get("name") == node and detail.get("reason") == reason and predicate(detail)
+                       for _, pid, event, detail in scope)
+        if not (failed("BambooWaterChimesQuickTeleportSelect", "recognition_timeout",
+                       lambda d: d.get("parent_task_id") == start[3]["task_id"])
+                and failed("EnvironmentMonitoringLoop", "action_failed",
+                           lambda d: d.get("task_id") == start[3]["task_id"]
+                           and d.get("action_details", {}).get("name") == "EnvironmentMonitoringFinish")):
+            raise ValueError("Missing terminal Water Chimes partial result")
+        return
+    if step == INVENTORY:
+        return validate_inventory_actions(events[bounds[0] + 1:bounds[1]], start)
+    started, finished, failures = [], [], []
+    for _, pid, event, detail in events[bounds[0] + 1:bounds[1]]:
+        if pid != start[1] or detail.get("task_id") != start[3]["task_id"]:
+            continue
+        name, identity = detail.get("name"), detail.get("action_id")
+        if event == "Node.Action.Starting":
+            if name not in NAVIGATION or type(identity) is not int:
+                raise ValueError(err)
+            started.append((identity, name))
+        elif event == "Node.Action.Succeeded":
+            if name not in NAVIGATION or detail.get("action_details", {}).get("action") != NAVIGATION[name]:
+                raise ValueError(err)
+            finished.append((identity, name))
+        elif event == "Node.Action.Failed":
+            raise ValueError(err)
+        elif event == "Node.PipelineNode.Failed":
+            failures.append((name, detail.get("reason")))
+    if (not started or started != finished or started[-1][1] != FAILED_NODE
+            or [name for _, name in started] != list(NAVIGATION)
+            or failures != [(FAILED_NODE, "recognition_timeout")]):
+        raise ValueError(err)
+
+
+def validate_inventory_actions(events, start):
+    err = "Framework trace does not prove inventory failed before combat"
+    root = start[3]["task_id"]
+    expected = list(INVENTORY_NODES) + ["SyncItemDataRunFull"]
+    actions, completed, failures, node_failures, child = [], {}, [], [], {}
+    for _, pid, event, detail in events:
+        if pid != start[1]:
+            raise ValueError(err)
+        name, action_id = detail.get("name"), detail.get("action_id")
+        if detail.get("task_id") != root:
+            if (name != "" or type(action_id) is not int or event not in
+                    ("Node.Action.Starting", "Node.Action.Succeeded")):
+                raise ValueError(err)
+            action = detail.get("action_details", {}).get("action")
+            if event == "Node.Action.Starting":
+                if action_id in child or not actions or actions[-1][1] not in {
+                        "__ScenePrivateWorldEnterMenuList", "__ScenePrivateMenuListEnterMenuValuables"}:
+                    raise ValueError(err)
+                child[action_id] = None
+            elif action_id not in child or child[action_id] is not None or action not in {"KeyUp", "KeyDown", "Click", "Custom"}:
+                raise ValueError(err)
+            else:
+                child[action_id] = action
+            continue
+        if event == "Node.Action.Starting":
+            if name not in expected or type(action_id) is not int:
+                raise ValueError(err)
+            actions.append((action_id, name))
+        elif event in ("Node.Action.Succeeded", "Node.Action.Failed"):
+            action = detail.get("action_details", {}).get("action")
+            if event == "Node.Action.Failed":
+                failures.append((action_id, name, action, detail.get("reason")))
+            elif action_id in completed or action != INVENTORY_NODES.get(name):
+                raise ValueError(err)
+            else:
+                completed[action_id] = name
+        elif event == "Node.PipelineNode.Failed":
+            node_failures.append((name, detail.get("reason")))
+    if ([name for _, name in actions] != expected or len(dict(actions)) != len(expected)
+            or dict(actions[:-1]) != completed
+            or failures != [(actions[-1][0], "SyncItemDataRunFull", "Custom", "action_failed")]
+            or node_failures != [("SyncItemDataInProgressionTab", "action_failed")]
+            or any(action is None for action in child.values())):
+        raise ValueError(err)
+
+
+def validate(root, original, day, commit, marker=None, *, step=STEP):
+    run = artifacts(root, original, day, commit, step)
+    before, after = ((run / file).stat().st_mtime for file in ("before.png", "after.png"))
+    identity = {"original_sha256": digest(original), "scope": STEPS[step][1]}
+    if marker is None:
+        marker = json.loads(proof_file(original).read_text("utf8"))
+    if not isinstance(marker, dict) or any(marker.get(k) != v for k, v in identity.items()):
+        raise ValueError("Recovery is not bound to the original failure")
+    validate_trace(marker["trace"], before, after, step)
+    return marker
+
+
+def persist(root, original, day, commit, write, *, step=STEP, reviewed_after=None):
+    run = artifacts(root, original, day, commit, step)
+    if step in {MONITORING, CURRENCY, *NOOP} and (reviewed_after is None or reviewed_after.resolve(strict=True) != run / "after.png"):
+        raise ValueError("Review the exact original post-task frame showing the not-yet-completed scene")
+    logs = root / "cache/endfield-cloud/debug/maafw.log"
+    before, after = ((run / file).stat().st_mtime for file in ("before.png", "after.png"))
+    marker = {"original_sha256": digest(original), "scope": STEPS[step][1],
+              "trace": events_from_log(logs, before, after)}
+    validate(root, original, day, commit, marker, step=step)
+    if not proof_file(original).exists():
+        write(proof_file(original), marker)
+    else:
+        validate(root, original, day, commit, step=step)
+    return {"status": "known_partial_not_retried" if step == MONITORING else "navigation_failure_reconciled",
+            "step": step, "original_preserved": True}
+
+
+def credit_card_path(original):
+    return original.with_name(original.name.replace(".attempt.json", ".card.attempt.json"))
+
+
+def credit_card_recovery(root, original, day, commit, reviewed_after=None, write=None):
+    """Release only the single known shelf-label click, never a confirmation."""
+    validate(root, original, day, commit, step=CREDIT_NOOP)
+    retry = retry_file(original)
+    report = json.loads(retry.read_text("utf8"))
+    identity = {"step": CREDIT_NOOP, "game_day": day, "controller": "CloudWeb",
+                "commit": commit, "entry": "CreditShoppingShopping"}
+    if any(report.get(k) != v for k,v in identity.items()) or report.get("status") != "failed":
+        raise ValueError("Need the failed pinned credit navigation retry")
+    run = Path(report["run"]).resolve(strict=True)
+    run.relative_to((root/"runs").resolve(strict=True))
+    for key, file in (("before_sha256","before.png"),("after_sha256","after.png"),("request_sha256","request.json")):
+        if digest(run/file) != report.get(key):
+            raise ValueError("Credit retry artifacts changed")
+    request = json.loads((run/"request.json").read_text("utf8"))
+    if (any(request.get(k) != v for k,v in identity.items())
+            or request["pipeline_override"].get("CreditShoppingPriority1Item") != credit_item_patch()["CreditShoppingPriority1Item"]
+            or request["pipeline_override"]["CreditShoppingBuyPriority1"].get("target_offset") != [0,0,0,0]):
+        raise ValueError("Not the specific old shelf-label request")
+    before, after = ((run/f).stat().st_mtime for f in ("before.png","after.png"))
+    marker = proof_file(retry)
+    binding = {"retry_sha256": digest(retry), "scope": "credit-label-click-no-purchase-v1"}
+    if write:
+        if reviewed_after is None or reviewed_after.resolve(strict=True) != run/"after.png":
+            raise ValueError("Verify the original after frame still shows the same stock and balance")
+        proof = binding | {"trace": events_from_log(root/"cache/endfield-cloud/debug/maafw.log",before,after)}
+    else:
+        proof = json.loads(marker.read_text("utf8"))
+    if any(proof.get(k) != v for k,v in binding.items()):
+        raise ValueError("Credit retry proof identity changed")
+    validate_label_click(proof["trace"], before, after)
+    if write and not marker.exists():
+        write(marker, proof)
+    return retry
+
+
+def validate_label_click(events, before, after):
+    names = ("CreditShoppingShopping","CreditShoppingScanItem","CreditShoppingBuyPriority1")
+    chain = [("Tasker.Task.Starting", names[0])]
+    for name in names:
+        chain.extend([("Node.Action.Starting",name),("Node.Action.Succeeded",name)])
+    chain.extend([("Node.PipelineNode.Failed",names[-1]),("Tasker.Task.Failed",names[0])])
+    if (not 0 < after-before <= 90 or
+            [(e,d.get("entry") if e.startswith("Tasker.") else d.get("name")) for _,_,e,d in events] != chain):
+        raise ValueError("Credit retry may have passed the navigation checkpoint")
+    t,pid,_,start = events[0]
+    end = events[-1][3]
+    if (any(not start.get(k) or start[k] != end.get(k) for k in ("hash","task_id","uuid"))
+            or any(p != pid or d.get("task_id") != start["task_id"]
+                   or not before-2 <= datetime.fromisoformat(t).timestamp() <= after+.5 for t,p,_,d in events)
+            or any(events[i][3].get("action_id") != events[i+1][3].get("action_id")
+                   or type(events[i][3].get("action_id")) is not int for i in (1,3,5))
+            or [events[i][3].get("action_details",{}).get("action") for i in (2,4,6)] != ["DoNothing","DoNothing","Click"]
+            or any(events[i][3].get("reason") != "recognition_timeout" for i in (-1,-2))):
+        raise ValueError("Credit retry trace IDs, actions or timeout do not prove no confirmation")
+
+
+TIER_FIVE_ENTRY = "DotCloudTierFiveReviewed"
+
+
+def tier_five_patch():
+    def ocr(roi, text):
+        return {"recognition":"OCR","roi":roi,"expected":[text]}
+    return {
+        TIER_FIVE_ENTRY: {"next":["ProtocolSpaceEnterSpace"], "timeout":5000},
+        "ProtocolSpaceEnterSpace": {"recognition":"And","all_of":[
+            ocr([784,53,240,50],"^金币之祝$"),
+            ocr([73,314,68,35],"^五级$"),
+            ocr([889,643,145,32],r"领取奖励消耗\s*80"),
+            ocr([1079,644,125,31],"^进入协议空间$")], "box_index":3},
+    }
+
+
+def tier_five_receipt(original):
+    return original.with_name(original.name.replace(".attempt.json", ".tier-five.attempt.json"))
+
+
+def reconcile_tier_five(root, original, day, commit, after_frame=None, write=None):
+    validate(root, original, day, commit, step=CURRENCY_NOOP)
+    parent = retry_file(original)
+    r = json.loads(parent.read_text("utf8"))
+    if (r.get("step"),r.get("controller"),r.get("commit"),r.get("status"),r.get("entry"),r.get("game_day")) != (
+            CURRENCY_NOOP,"CloudWeb",commit,"failed",INVENTORY_ENTRY,day):
+        raise ValueError("No exact tier-five navigation failure")
+    run = Path(r["run"]).resolve(strict=True)
+    run.relative_to((root/"runs").resolve(strict=True))
+    for k,f in (("before_sha256","before.png"),("after_sha256","after.png"),("request_sha256","request.json")):
+        if digest(run/f) != r.get(k):
+            raise ValueError("Tier-five artifacts changed")
+    request = json.loads((run/"request.json").read_text("utf8"))
+    if request["pipeline_override"]["ProtocolSpaceLevelChoose"]["recognition"]["param"]["index"] != 4:
+        raise ValueError("Prior navigation is not the highest tier")
+    before, after = ((run/f).stat().st_mtime for f in ("before.png","after.png"))
+    marker = proof_file(parent)
+    binding = {"parent_sha256": digest(parent), "scope":"tier-five-menu-only-v1"}
+    if write:
+        if after_frame is None or after_frame.resolve(strict=True) != run/"after.png":
+            raise ValueError("Review exact locked-in tier-five cost and stage page")
+        proof = binding | {"trace": events_from_log(root/"cache/endfield-cloud/debug/maafw.log",before,after)}
+    else:
+        proof = json.loads(marker.read_text("utf8"))
+    if any(proof.get(k) != v for k,v in binding.items()):
+        raise ValueError("Tier-five recovery identity changed")
+    validate_tier_five_trace(proof["trace"],before,after)
+    if write and not marker.exists():
+        write(marker,proof)
+    return parent
+
+
+def validate_tier_five_trace(events,before,after):
+    menu_only = CURRENCY_ACTIONS | {
+        "SceneEnterMenuOperationalManual":"DoNothing","SceneAnyEnterWorld":"DoNothing",
+        "__ScenePrivateAnyExit":"ClickKey","__ScenePrivateMenuListLoadingEnterWorld":"DoNothing",
+        "__ScenePrivateMenuListEnterWorld":"Click","__ScenePrivateAnyEnterWorldSuccess":"DoNothing",
+        "__ScenePrivateWorldEnterMenuOperationalManual":"DoNothing","__ScenePrivateWorldEnterMenuList":"Custom",
+        "__SceneImageCheck":"DoNothing","__SceneImageCheckDialogIn":"DoNothing","__SceneImageCaptureUid":"Custom",
+        "__SceneImageCheckFinishSave":"Custom","__SceneImageCheckFinishExit":"DoNothing",
+        "__SceneImageCheckFinishExitSuccess":"DoNothing","__ScenePrivateMenuListEnterMenuOperationalManual":"Custom",
+        "__ScenePrivateAnyEnterMenuOperationalManualSuccess":"DoNothing","ProtocolSpaceEnterSpacePrepare":"Custom",
+    }
+    if not events or not 0 < after-before <= 90:
+        raise ValueError("No bounded tier-five trace")
+    _,pid,ev,start = events[0]
+    _,endpid,terminal,end = events[-1]
+    if (ev,terminal,endpid,start.get("entry"),end.get("entry"),end.get("reason")) != (
+        "Tasker.Task.Starting","Tasker.Task.Failed",pid,INVENTORY_ENTRY,INVENTORY_ENTRY,"recognition_timeout"
+    ) or any(not start.get(k) or start[k]!=end.get(k) for k in ("task_id","uuid","hash")):
+        raise ValueError("Invalid tier-five task boundary")
+    began, ended, failures = {},{},[]
+    for t,p,e,d in events[1:-1]:
+        name = d.get("name")
+        key = (d.get("task_id"), d.get("action_id"))
+        if p != pid or not before-2 <= datetime.fromisoformat(t).timestamp() <= after+.5 or name not in menu_only.keys() | {""}:
+            raise ValueError("Unrecognized action in tier-five trace")
+        if e == "Node.Action.Starting" and key not in began and all(type(k) is int for k in key):
+            began[key] = name
+        elif e == "Node.Action.Succeeded" and key not in ended:
+            action=d.get("action_details",{}).get("action")
+            if (name and action != menu_only[name]) or (not name and action not in {"KeyDown","KeyUp","Click","DoNothing","Custom"}):
+                raise ValueError("A tier-five action may have had effects outside navigation")
+            ended[key] = name
+        elif e == "Node.PipelineNode.Failed":
+            failures.append((key[0],name,d.get("reason")))
+        else:
+            raise ValueError("Incomplete tier-five action trace")
+    if (began != ended or list(began.values()).count("ProtocolSpaceLevelChoose") != 1
+            or failures != [(start["task_id"],"ProtocolSpaceEnterSpacePrepare","recognition_timeout")]):
+        raise ValueError("Not the exact tier-five entry recognition failure")

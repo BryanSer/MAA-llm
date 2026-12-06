@@ -21,6 +21,20 @@ class SessionStages(unittest.TestCase):
         self.assertEqual(quest_handover(rows,{"指鹿为友"}),(1065,608))
         self.assertIsNone(quest_handover(rows,{"森林奇缘"}))
         self.assertIsNone(quest_handover([*rows[:2],("2/3",(1064,541)),rows[-1]],{"指鹿为友"}))
+    def test_cloudshell_background_omits_optional_legacy_incompatible_flag(self):
+        from dataclasses import dataclass
+        from azur_cloud import background_config
+
+        @dataclass
+        class Config:
+            hide_floating_ball: bool = True
+            auto_launch: bool = False
+        default = Config()
+        self.assertFalse(background_config(default, {}).hide_floating_ball)
+        self.assertFalse(background_config(default, {}).auto_launch)
+        self.assertTrue(default.hide_floating_ball)
+        self.assertIs(background_config(default, {"AZP_CLOUD_HIDE_FLOATING_BALL": "1"}), default)
+
     def setUp(self):
         self.day = date(2026,12,3)
 

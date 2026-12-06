@@ -17,7 +17,8 @@
     "times": 4
   },
   "infrast": {
-    "enabled": true
+    "enabled": true,
+    "clue_exchange": true
   },
   "mall": {
     "enabled": true,

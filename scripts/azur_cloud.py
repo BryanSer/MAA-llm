@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 import json
+import os
 import re
 import time
 
@@ -91,6 +93,12 @@ class CloudWindowTakeover:
         return self.interrupted
 
 
+def background_config(config, environ):
+    # Older CloudShell builds reject the optional cosmetic switch at startup.
+    # Use the common command line by default; explicit settings remain opt-in.
+    return config if environ.get("AZP_CLOUD_HIDE_FLOATING_BALL") else replace(config, hide_floating_ball=False)
+
+
 class Cloud:
     def __init__(self, guard, start=False, *, allow_daily_under_exploration_pause=False):
         from azp import cloud
@@ -106,7 +114,7 @@ class Cloud:
         self.stop = runtime_root() / "STOP"
         self.game_stop = runtime_root() / "state/azur-kibo/STOP"
         self.backend = cloud.CloudBackend(
-            cloud.CloudConfig.from_env(url="manjuu", auto_launch=False)
+            background_config(cloud.CloudConfig.from_env(url="manjuu", auto_launch=False), os.environ)
         )
         self.check()
         self.window = (

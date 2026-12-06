@@ -182,11 +182,7 @@ def end_panel(client):
         exit_to_field(client)
 
 
-def refill_seeds(client,journal):
-    key="home-refill-seeds"
-    journal.require_resolved(key)
-    if journal.rows.get(key,{}).get("status")=="verified":
-        return {**journal.rows[key],"already_recorded":True}
+def open_seed_warehouse(client):
     frame=client.frame()
     if not warehouse(frame):
         frame=open_crop_panel(client)
@@ -194,6 +190,15 @@ def refill_seeds(client,journal):
         if manage:
             client.click((manage[0],manage[1]-45))
             frame=client.wait(warehouse,timeout=10,description="verified seed warehouse")
+    return frame
+
+
+def refill_seeds(client,journal):
+    key="home-refill-seeds"
+    journal.require_resolved(key)
+    if journal.rows.get(key,{}).get("status")=="verified":
+        return {**journal.rows[key],"already_recorded":True}
+    frame=open_seed_warehouse(client)
     ready=refill_view(frame)
     if ready["state"] in {"cleared","insufficient","unknown"}:
         status="nothing_available" if ready["state"]=="cleared" else "partial"

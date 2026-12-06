@@ -1,0 +1,355 @@
+"""Explicit GF2 daily profiles and scoped MaaFramework controls for CN MuMu."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import time
+
+from gf2_native import and_node, guard_pending, journal_root, native_session, poll, validate_binding
+from maa_source import PINS, definition, verify
+
+LEGACY = "non-autonomous"
+AUTONOMOUS = "autonomous"
+UPSTREAM = Path("assets/resource/base/pipeline/tasks/循环助手.json")
+TITLE = ([591, 593, 99, 40], r"^点击开始$")
+COMMISSION = ([365, 580, 905, 139], r"^委托$")
+ORDERS = ([475, 0, 310, 90], r"^每日订单$")
+CYCLE_ENTRY = ([49, 645, 99, 29], r"^自主循环$")
+CYCLE_SETTING = ([990, 642, 157, 45], r"^加入循环(?:队列|列队)$")
+START = ([141, 630, 111, 39], r"^开始循环$")
+RUNNING = ([508, 650, 180, 36], r"^循环进行中[\s—–…－-]*$")
+CYCLE_HARD_LIMIT = 20 * 60
+CYCLE_STALL_LIMIT = 120
+END = ([550, 38, 180, 42], r"^循环结束$")
+END_CONFIRM = ([618, 623, 82, 41], r"^确认$")
+RESULT_ROWS = r"^(?:调度室|决策构象|军备解析|深度搜索|心智勘测|标准同调|定向精研|情报储备|实兵演习|尘烟前线|每日要务)$"
+HOME_FLOOR = ([1121, 310, 99, 46], r"^活动层$")
+HOME_CAMPAIGN = ([995, 59, 220, 66], r"^战役推进$")
+RECREATION = Path("assets/resource/base/pipeline/public/活动层/逸趣导算.json")
+EVENT_TAB = ([115, 54, 84, 37], r"^逸趣事件$")
+CULTIVATION = ([50, 40, 520, 90], r"^栽培$")
+EVENT_HEADER = ([497, 103, 165, 37], r"^逸趣值提升事件$")
+EVENT_PROGRESS = ([120, 123, 137, 36], r"^逸趣导算进度$")
+EVENT_TOTAL = ([361, 123, 94, 36], r"^\d{1,3}\s*/\s*400$")
+EVENT_TODAY = ([1093, 137, 96, 35], r"^\d{1,3}\s*/\s*100$")
+DORM_CLAIM = ([75, 100, 390, 581], r"^一键领取$")
+DORM_REWARD = ([445, 60, 390, 140], r"^获得(?:道具|奖励)$")
+DORM_DISMISS = ([495, 557, 290, 145], r"^点击空白(?:处)?关闭$")
+DENY = ([285, 160, 710, 440], r".*(?:购买|补充体力|补充情报|消耗坍塌晶条|未使用饮品|未使用菜品|确认排序).*")
+NAV = {
+    "enter-title": (TITLE,),
+    "enter-commission": (COMMISSION,),
+    "enter-cycle": (ORDERS, CYCLE_ENTRY),
+    "dismiss-cycle-result": (END, END_CONFIRM),
+    "return-cycle-home": (CYCLE_SETTING, START),
+    "enter-activity-floor": (HOME_CAMPAIGN, HOME_FLOOR),
+    "enter-recreation-events": (CULTIVATION, EVENT_TAB),
+    "close-recreation": (EVENT_TAB, EVENT_HEADER, EVENT_PROGRESS),
+    "dismiss-dorm-reward": (DORM_REWARD,DORM_DISMISS),
+}
+TARGETS = {"return-cycle-home":[116,28,20,30],"close-recreation":[1175,51,18,25]}
+TEMPLATE_NAV = {"open-recreation":(RECREATION, "RecreationPoint-OpenPanel")}
+WRITE_ANCHORS = {"cycle":(CYCLE_SETTING,START),
+                 "dorm":(EVENT_TAB,EVENT_HEADER,EVENT_PROGRESS,DORM_CLAIM)}
+
+
+def profile(name):
+    supplements = ["免费补给", "邮件", "五队调度和周档", "喝茶、烹调、浇水",
+                   "宿舍意趣事件", "活动物资", "独立验收活跃和奖励"]
+    if name == LEGACY:
+        return {"profile": name, "name": "非自主循环自动化", "core": "现有逐项日常", "supplements": supplements}
+    if name == AUTONOMOUS:
+        return {"profile": name, "name": "自主循环自动化", "core": "自主循环：完成已核准的游戏内任务",
+                "supplements": supplements, "on_unknown": "不重发、不再走旧体力流程"}
+    raise ValueError("Unknown GF2 profile")
+
+
+def selected_profile(override=None):
+    from project_paths import config_path
+    if override is not None:
+        return profile(override)
+    data = json.loads(config_path("gf2-daily-profile.json").read_text("utf-8-sig"))
+    if not isinstance(data, dict) or set(data) != {"profile"}:
+        raise ValueError("Invalid GF2 daily profile")
+    return profile(data["profile"])
+
+
+def classify(phase, scan):
+    def yes(anchor):
+        return len(scan(*anchor)) == 1
+
+    if phase in NAV:
+        return {"state":"ready" if all(map(yes, NAV[phase])) and not scan(*DENY) else "unknown"}
+    if phase == "dorm":
+        if yes(DORM_REWARD):
+            return {"state":"reward"}
+        if all(map(yes, WRITE_ANCHORS["dorm"])) and not scan(*DENY):
+            return {"state":"ready"}
+        if all(map(yes, (EVENT_TAB,EVENT_HEADER,EVENT_PROGRESS))) and not scan(*DORM_CLAIM):
+            return {"state":"claim_not_visible","total":scan(*EVENT_TOTAL),"today":scan(*EVENT_TODAY)}
+        return {"state":"unknown"}
+    if yes(END) and yes(END_CONFIRM):
+        rows = []
+        for top in (126,226,326,426,526):
+            names = scan([273,top,208,59],RESULT_ROWS)
+            outcomes = scan([565,top,240,59],r"^(?:今日已循环|未完成|情报不足)$")
+            if len(names) == 1:
+                rows.append({"name":names[0],"status":outcomes[0] if len(outcomes)==1 else "unknown"})
+        return {"state":"ended","rows":rows,"all_items_verified":False}
+    if scan(*DENY):
+        return {"state":"modal"}
+    if yes(RUNNING):
+        return {"state":"running"}
+    if yes(CYCLE_SETTING) and yes(START):
+        return {"state":"ready"}
+    return {"state":"unknown"}
+
+
+def upstream(source):
+    nodes = definition(source / UPSTREAM)
+    for name, kind in (("进入循环助手页面", "OCR"), ("开始执行循环任务", "OCR"),
+                       ("循环进行中", "TemplateMatch"), ("循环结束", "OCR")):
+        if nodes[name].get("recognition") != kind:
+            raise ValueError("Pinned GF2 loop contract changed: " + name)
+    if definition(source/RECREATION)["领取逸趣导算奖励"].get("action") != "Click":
+        raise ValueError("Pinned GF2 recreation contract changed")
+    return nodes
+
+
+def click_once(tasker, root, name, anchors, check, *, target=None, recognition=None):
+    from maa.context import ContextEventSink
+    from maa.event_sink import NotificationType
+    events = []
+
+    class Sink(ContextEventSink):
+        def on_node_action(self, context, kind, detail):
+            if kind == NotificationType.Succeeded:
+                events.append((detail.task_id, detail.name))
+
+    anchor_node = (and_node(anchors, box_index=len(anchors)-1) if recognition is None else recognition)
+    anchor_node.update(action="Click",max_hit=1,next=[],on_error=[],timeout=1000)
+    if target is not None:
+        anchor_node["target"] = target
+    sink = tasker.add_context_sink(Sink())
+    if sink is None:
+        raise RuntimeError("Maa callback recorder unavailable")
+    try:
+        check()
+        job = tasker.post_task("DotGF2Guarded", {
+            "DotGF2Guarded":{"timeout":2000,"next":[name],"on_error":[]},
+            name:anchor_node})
+        try:
+            poll(job, root, 12)
+        finally:
+            if not job.done:
+                tasker.post_stop().wait()
+        if events.count((job.job_id, name)) != 1:
+            raise RuntimeError("No exact successful Maa click callback")
+        check()
+        return job.job_id
+    finally:
+        tasker.remove_context_sink(sink)
+
+
+def cycle_signature(path):
+    from PIL import Image
+    with Image.open(path) as frame:
+        # Exclude the cursor, edges and running banner. Tiny HUD/clock changes
+        # are not meaningful evidence that the actual game is moving.
+        w,h=frame.size
+        sample=frame.crop((w//8,h//6,w*7//8,h*5//6))
+        return sample.convert("L").resize((32,18),Image.Resampling.BOX).tobytes()
+
+
+def cycle_moved(previous, current):
+    return previous is not None and sum(abs(a-b) for a,b in zip(previous,current))/len(current)>=5
+
+
+def monitor_cycle(capture, folder, row, today, day, *, clock=time.monotonic, wait=time.sleep):
+    start=last_progress=clock()
+    previous=None
+    previous_state=None
+    endings=[]
+    index=0
+    while True:
+        facts, image=capture(f"result-watch-{index%3}")
+        moment=clock()
+        if day()!=today:
+            raise RuntimeError("GF2 game day changed during action")
+        row.update(after=facts,after_image=image)
+        if facts["state"]=="modal":
+            raise RuntimeError("Cycle encountered a modal; review the original session")
+        if facts["state"]=="ended":
+            endings.append(image)
+            if len(endings)==2:
+                row.update(status="native_effect_verified",game_action_performed=True,
+                           settlement_images=endings,monitor_state="settled")
+                return
+        else:
+            endings=[]
+        current=cycle_signature(folder/Path(image["path"]).name)
+        if (facts["state"]=="running" and previous_state!="running") or cycle_moved(previous,current):
+            last_progress=moment
+            row["last_progress_at"]=image["captured_at"]
+        previous=current
+        previous_state=facts["state"]
+        row["monitor_state"]="running" if facts["state"]=="running" else "waiting_for_settlement"
+        if moment-start>=CYCLE_HARD_LIMIT or moment-last_progress>=CYCLE_STALL_LIMIT:
+            raise RuntimeError("Cycle settlement not observed; preserve last frames and do not replay")
+        index+=1
+        wait(6)
+
+
+def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
+    """Reserve an exact per-day write before posting it. Never replay a reserved phase."""
+    path = journal_root(root)/day()/(phase+"-guarded.json")
+    if path.exists():
+        prior = json.loads(path.read_text("utf-8"))
+        return {"status":"already_reserved_no_replay","prior_status":prior["status"],
+                "game_action_performed":False}
+    before = observe(phase)
+    if before["state"] != "ready":
+        return {"status":"observed_only","facts":before,"game_action_performed":False}
+    folder = path.parent / (phase+"-guarded-evidence")
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def capture(label):
+        check()
+        file = folder/(label+".png")
+        state = observe(phase,file)
+        check()
+        return state, {"path":file.relative_to(root).as_posix(),
+                       "sha256":hashlib.sha256(file.read_bytes()).hexdigest(),
+                       "captured_at":utcnow().isoformat()}
+
+    before, frame = capture("before")
+    if before["state"] != "ready":
+        return {"status":"observed_only","facts":before,"game_action_performed":False}
+    current_day = day()
+    if path.parent.name != current_day:
+        raise RuntimeError("GF2 game day changed")
+    row = {"status":"reserved_no_replay","phase":phase,"game_day":current_day,
+           "guest":ident,"source_commit":PINS["gf2"][2],"before":before,
+           "before_image":frame,"daily_gate_updated":False,"game_action_performed":None}
+    save(path,row,exclusive=True)
+    try:
+        def check_current():
+            check()
+            if day() != current_day:
+                raise RuntimeError("GF2 game day changed during action")
+        row["task_id"] = click_once(tasker,root,"DotGF2"+phase,WRITE_ANCHORS[phase],check_current)
+        if phase == "cycle":
+            monitor_cycle(capture,folder,row,current_day,day)
+            return row
+        target = "reward"
+        # Do not click a generic confirm, skip an unrecognized modal, or reissue Start.
+        interval = .55
+        deadline = time.monotonic() + 18
+        for index in range(60):
+            facts, image = capture("result" if index == 0 else f"result-{index}")
+            row.update(after=facts, after_image=image)
+            if day() != current_day:
+                raise RuntimeError("GF2 game day changed during action")
+            if facts["state"] == target and image["sha256"] != frame["sha256"]:
+                row.update(status="native_effect_verified",game_action_performed=True)
+                break
+            if facts["state"] == "modal" or time.monotonic() >= deadline:
+                raise RuntimeError("Modal or timeout after submit; review the original session")
+            time.sleep(interval)
+        else:
+            raise RuntimeError("No terminal evidence; do not replay")
+    except BaseException as exc:
+        row.update(status="effect_unverified", reason=str(exc), do_not_retry=True)
+    finally:
+        save(path,row)
+    return row
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=("plan","inspect","navigate","run"))
+    p.add_argument("--profile", choices=(LEGACY,AUTONOMOUS))
+    p.add_argument("--phase", choices=(*WRITE_ANCHORS,*NAV,*TEMPLATE_NAV), default="cycle")
+    p.add_argument("--execute", action="store_true")
+    p.add_argument("--frame", type=Path, help="Offline inspection of a captured runtime frame")
+    p.add_argument("--workflow-output", action="store_true")
+    p.add_argument("--reviewed-settings", action="store_true",
+                   help="Authorize Start only after reviewing the current queue, stages and resource sources")
+    args = p.parse_args(argv)
+    from gf2_locked import no_pending
+    from mumu_guest import Guest, config, require_execution, stop, utcnow
+    from project_paths import runtime_root
+    from runner import exclusive_lock
+    from supervised_evidence import Blocked, need, save
+    from datetime import timedelta, timezone
+    def day():
+        return (utcnow().astimezone(timezone(timedelta(hours=8)))-timedelta(hours=5)).date().isoformat()
+    try:
+        root = runtime_root()
+        src = verify("gf2")
+        upstream(src)
+        if args.frame is not None:
+            need(args.action == "inspect" and not args.execute and not args.reviewed_settings,
+                 "--frame is only for read-only offline inspection")
+            frame = args.frame.resolve(strict=True)
+            need(frame.is_relative_to(root.resolve()) and frame.is_file()
+                 and frame.suffix.lower() == ".png", "Expected a runtime PNG")
+            _,_,_,observe = native_session(root,src,frame=frame,classifier=classify)
+            report = {"phase":args.phase,"facts":observe(args.phase),"game_action_performed":False}
+        elif args.action == "plan":
+            need(not args.execute, "plan is read only")
+            report = {**selected_profile(args.profile), "pinned_commit":PINS["gf2"][2],
+                      "generic_confirm_disabled":True,"game_action_performed":False}
+        else:
+            mutating = args.action in {"navigate","run"}
+            need(mutating == args.execute, "live action requires --execute")
+            if args.action == "run":
+                need(args.phase in WRITE_ANCHORS, "Unknown GF2 write scope")
+                if args.phase == "cycle":
+                    need(selected_profile(args.profile)["profile"] == AUTONOMOUS and args.reviewed_settings,
+                         "Set the autonomous profile and review the current queue and spending before Start")
+            validate_binding(src)
+            guest = Guest(root,"gf2",config("gf2"))
+            with exclusive_lock(root/"state/pipeline.lock"):
+                stop(root)
+                if args.execute:
+                    from workflow import observe_handoff
+                    require_execution("gf2")
+                    no_pending(root)
+                    guard_pending(root)
+                    handoff = observe_handoff("gf2")
+                    need(handoff["status"] == "clear", "GF2 single-game handoff is not clear: " +
+                         ", ".join(handoff.get("conflicts", ())))
+                ident = guest.identity()
+                def check():
+                    stop(root)
+                    need(guest.identity() == ident, "GF2 guest changed")
+                _,_,tasker,observe = native_session(root,src,guest,classifier=classify)
+                if args.action == "run":
+                    report = run_scope(root,args.phase,ident,check,tasker,observe,utcnow,day,save)
+                else:
+                    facts = observe(args.phase)
+                    check()
+                    report = {"phase":args.phase,"facts":facts,"game_action_performed":False}
+                if args.action == "navigate":
+                    recognition = None
+                    if args.phase in TEMPLATE_NAV:
+                        file, name = TEMPLATE_NAV[args.phase]
+                        source = definition(src/file)[name]
+                        need(source["recognition"] == "TemplateMatch" and
+                             source["template"] == "活动层/逸趣导算.png", "Unexpected upstream navigation template")
+                        recognition = {k:source[k] for k in ("recognition","template","green_mask","order_by")}
+                    else:
+                        need(args.phase in NAV and facts["state"]=="ready", "Exact navigation anchor was not verified")
+                    report = {"phase":args.phase,"action_id":click_once(tasker,root,"DotGF2Navigation",NAV.get(args.phase,()),check,target=TARGETS.get(args.phase),recognition=recognition),
+                              "navigation_sent":True,"game_action_performed":False}
+        print(("MAA_WORKFLOW_RESULT=" if args.workflow_output else "")+json.dumps(report,ensure_ascii=False))
+        return 3 if report.get("status") == "effect_unverified" else 0
+    except (Blocked,OSError,ValueError,KeyError,RuntimeError,TypeError,AttributeError) as exc:
+        print(("MAA_WORKFLOW_RESULT=" if args.workflow_output else "")+
+              json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

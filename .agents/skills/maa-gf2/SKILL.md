@@ -5,6 +5,9 @@ description: 监督和核验少女前线 2 的 MuMu 日常、免费项与最高�
 
 # 少女前线 2 日常
 
+日常分为 `non-autonomous`（非自主循环自动化）和 `autonomous`（自主循环自动化）。
+在 [自主循环与宿舍领奖](../../../docs/GF2-AUTONOMOUS.md) 查配置、执行及独立验收。
+
 以本文件向上三级为仓库根目录。先读 [运行说明](../../../docs/RUNBOOK.md)、[恢复说明](../../../docs/RECOVERY.md) 与 [验证边界](../../../docs/VALIDATION.md)。保留完整仓库，授权不扩展到额外消费。
 
 ## 默认：MuMu 官服 ADB

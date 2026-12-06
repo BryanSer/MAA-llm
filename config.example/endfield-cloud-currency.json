@@ -1,0 +1,10 @@
+{
+  "ProtocolSpaceMode": "ByCount",
+  "ProtocolSpaceObtainMode": "ObtainScaling1",
+  "ProtocolSpaceUseSpMedication": "EndTask",
+  "ProtocolSpaceSuccessCount": "ProtocolSpaceSuccessCountUnlimited",
+  "ProtocolSpaceFailedCount": "ProtocolSpaceFailedCount1",
+  "ProtocolSpaceTab": "OperatorProgression",
+  "OperatorProgression": "T-Creds",
+  "ProtocolSpaceLevel": "ProtocolSpaceLevel05"
+}

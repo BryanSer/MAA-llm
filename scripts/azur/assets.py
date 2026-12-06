@@ -12,6 +12,7 @@ from project_paths import PROJECT
 AA_REV = "13eab8787901034416d2f90be434021624b832a6"
 OK_REV = "10da24a4fef70eb3fb0861b6f414064fdec557db"
 MANIFESTS = {
+    "battle-pass/recognition.json": "205325d5a9ca6431b0452d5dd5d5059b4e5bf1c274fb114ea6595ad6f903cbf9",
     "shop/recognition.json": "4181d4ab1a8b4ce137e46349a12dcfd9902c70262bbf7a4c10ff72fe8e2b1e82",
     "daily/recognition.json": "643a984820826f473df50c4b94ad6e5b34ae7b6a042aae29cc269c4a317aec6d",
     "activity/recognition.json": "72bfa747626141cb131cf8e65222824d0e339e931a2b35b00863f2255610b056",
@@ -61,6 +62,13 @@ def ok_dir():
 
 
 def prepare(download=False):
+    from azur_map import MARKERS
+    for seed, digest in SEED_ART.values():
+        asset(MARKERS, seed, f"https://promilia.wiki/media/catalog-thumbs/{digest}.webp", digest, download)
+    egg = "tex_icon_mapnode_kiboegg.webp"
+    asset(MARKERS, egg, f"https://ap-map.csxylic.com/icons/individual/{egg}",
+          "2cec502557172fbc3cf6eb5b03673220db3ee1bfbe95d8fc32c011406c64d219", download,
+          referer="https://ap-map.csxylic.com/")
     base = f"{RAW}/1848639272/AzurAssistant/{AA_REV}/AzurAssistant/assets"
     checked = 0
     for name, digest in MANIFESTS.items():
@@ -77,8 +85,16 @@ def prepare(download=False):
               digest, download)
     for name in OK_FILES:
         ok_file(name, download)
-    return {"checked_templates": checked + len(HOME) + sum(k.endswith(".png") for k in OK_FILES),
+    return {"checked_templates": checked + len(HOME) + sum(k.endswith(".png") for k in OK_FILES) + len(SEED_ART) + 1,
             "AzurAssistant": AA_REV, "ok-ap": OK_REV}
+
+
+# Cloud client item catalogue: 310902, 310901, 310001. Wheat grades share the artwork.
+SEED_ART = {
+    "云棉": ("seed12.webp", "62bc22b563bd282dbc1b3547ea90d762481727b7d2051b77f5c41a0ef7a31097"),
+    "月麻": ("seed11.webp", "6a69d728e046326a5de5a6870a095ad439732b33710985dd56fd0e8183986fab"),
+    "金麦": ("seed01.webp", "69d0e6797b626ad0a2b0ab8aaa9f5d169477f88a4a439532cebf321e806d89ed"),
+}
 
 
 @cache

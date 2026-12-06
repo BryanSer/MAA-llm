@@ -13,8 +13,10 @@ from runner import game_day
 def run_daily(client, stages):
     from azur.daily_tasks import harvest, activity, free_gift, daily_field, home_hub_ready, exit_to_field
     from azur.seeds import buy_seeds
-    from azur.home_crops import crop_harvest, refill_seeds
+    from azur.home_crops import crop_harvest, refill_seeds, warehouse, end_panel
     from azur.home_food import cook_bobo, fill_bobo_trough
+    from azur.seed_priority import prioritize_seeds
+    from azur.travelogue import travelogue
     from azur.session import Sighting
     from azur_cloud import CloudDisconnected, InputPaused
     journal = Journal("daily-" + game_day())
@@ -26,7 +28,8 @@ def run_daily(client, stages):
             continue
         action = {"harvest":harvest,"home-crop-harvest":crop_harvest,"free-gift":free_gift,"home-shop":buy_seeds,
                   "home-refill-seeds":refill_seeds,"home-cook-bobo":cook_bobo,
-                  "home-feed-bobo":fill_bobo_trough}.get(stage)
+                  "home-seed-priority":prioritize_seeds, "home-feed-bobo":fill_bobo_trough,
+                  "travelogue":travelogue}.get(stage)
         if any(r.get("status") in {"pending","unknown"} for r in journal.rows.values()):
             halted = "An earlier daily transaction is unresolved; no new input"
             results[stage] = {"status":"skipped", "reason":halted}
@@ -44,9 +47,13 @@ def run_daily(client, stages):
             else:
                 seen = client.frame()
                 if not daily_field(seen):
-                    if home_hub_ready(seen):
+                    in_warehouse = stage in ("home-refill-seeds", "home-seed-priority") and warehouse(seen)
+                    if in_warehouse or home_hub_ready(seen):
                         try:
-                            exit_to_field(client)
+                            if in_warehouse:
+                                end_panel(client)
+                            else:
+                                exit_to_field(client)
                         except (InputPaused, Sighting, CloudDisconnected):
                             raise
                         except (OSError, RuntimeError, ValueError):
@@ -72,7 +79,7 @@ def main(argv=None):
                        help="honor general STOP and run only daily stages alongside an explicit exploration-only pause")
     world = sub.add_parser("world")
     world.add_argument("--stage", choices=WORLD,
-                       help="default: chest, puzzle, challenge and wumi with rare detection throughout")
+                       help="default: chest, puzzle, challenge, wumi and egg with rare detection throughout")
     world.add_argument("--map", choices=SCENES)
     world.add_argument("--id", type=int, help="one community chest, challenge or Wumi site")
     world.add_argument("--limit", type=int, help="max new sites or rare waypoints for a single task and map")

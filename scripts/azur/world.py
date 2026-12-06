@@ -117,6 +117,9 @@ def explore(client, map_id, task, site_id=None, limit=None):
     if task == "rare":
         return search_lanes(client, atlas, limit)
     client.watch.atlas = atlas
+    if task == "egg":
+        from .eggs import gather_eggs
+        return gather_eggs(client, atlas, limit)
     if task == "puzzle":
         return sweep(client, [map_id])
     ledger = Journal("world")

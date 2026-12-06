@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "schedule": "05:00 Asia/Shanghai",
+  "max_attempts": 3,
+  "games": [
+    {"game": "arknights", "label": "明日方舟", "transport": "mumu", "instance": 0},
+    {"game": "gf2", "label": "少女前线2", "transport": "mumu", "instance": 1},
+    {"game": "endfield", "label": "终末地", "transport": "cloudweb"},
+    {
+      "game": "azur",
+      "label": "蓝色星原",
+      "transport": "cloudshell",
+      "character_experience": {
+        "stamina_operator": ">",
+        "stamina_threshold": 200,
+        "stage": "character_experience",
+        "tier": "highest_unlocked",
+        "combat": "in_game_auto",
+        "reward_multiplier": 3,
+        "max_claims_per_game_day": 1,
+        "allow_refill": false
+      }
+    }
+  ]
+}

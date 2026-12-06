@@ -16,6 +16,10 @@ GF_HOST = frozenset(("start-guest", "enter-title", "enter-commission", "close-gu
 GF_NATIVE_PHASES = ("mail", "dispatch", "dispatch-production", "daily-rewards", "watering")
 GF_NATIVE = {f"native-{phase}":{"id":f"native-{phase}","adapter":"gf2-native","phase":phase}
              for phase in GF_NATIVE_PHASES}
+GF_PROFILE_STEPS = {step["id"]:step for step in (
+    {"id":"autonomous-cycle","adapter":"gf2-cycle","phase":"cycle"},
+    {"id":"dorm-recreation-rewards","adapter":"gf2-cycle","phase":"dorm"},
+)}
 VALLEY = frozenset(("OriginiumSciencePark", "OriginLodespring", "PowerPlateau"))
 KEY = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
@@ -92,6 +96,17 @@ def step_command(game, step, args, mode):
         if mode == "execute" and runnable(sid):
             return ["endfield_cloud.py","run","--step",sid,"--execute","--home-evidence",get("home_evidence")] + extra
         raise ValueError("This phase requires a reviewed CloudWeb adapter or supervised review")
+    if adapter == "gf2-cycle":
+        if game != "gf2" or step != GF_PROFILE_STEPS.get(sid) or mode not in {"preview","execute"}:
+            raise ValueError("Invalid GF2 profile step")
+        cmd = ["gf2_cycle.py","run" if execute else "plan","--phase",step["phase"]]
+        if sid == "autonomous-cycle":
+            if execute and not getattr(args,"reviewed_settings",False):
+                raise ValueError("Review the actual cycle settings first")
+            cmd += ["--profile","autonomous"]
+            if execute:
+                cmd.append("--reviewed-settings")
+        return cmd + (["--execute"] if execute else [])
     if adapter == "gf2-native":
         if game != "gf2" or step != GF_NATIVE.get(sid) or mode not in {"preview", "execute"}:
             raise ValueError("Unknown native GF2 phase or unsupported mode")
@@ -336,6 +351,9 @@ def build_parser():
     p.add_argument("--game",choices=("endfield","gf2"),required=True)
     p.add_argument("--step")
     p.add_argument("--config",type=Path)
+    p.add_argument("--gf2-profile",choices=("non-autonomous","autonomous"),
+                   help="Override the configured GF2 profile for this plan")
+    p.add_argument("--reviewed-settings",action="store_true", help="Current GF2 autonomous queue and spending checked")
     p.add_argument("--mode",choices=("preview","execute","reserve","verify","observe","record-quote","reserve-transfer","observe-blocked"),default="preview")
     for key in ("observation","app","launcher","game-exe","home-evidence","review","receipt","outcome","probe-proof","partial-close-reason"):
         p.add_argument("--"+key)
@@ -350,6 +368,10 @@ def build_parser():
 def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
+        if a.gf2_profile and (a.game != "gf2" or a.action != "plan"):
+            raise ValueError("--gf2-profile is only available for the GF2 plan")
+        if a.reviewed_settings and (a.game,a.action,a.step,a.mode) != ("gf2","step","autonomous-cycle","execute"):
+            raise ValueError("--reviewed-settings is only for a live GF2 cycle")
         if a.action == "handoff":
             if a.step or a.mode != "preview": raise ValueError("Handoff is read-only")
             result = observe_handoff(a.game)
@@ -362,6 +384,14 @@ def main(argv=None):
             result = {"game":a.game,"transport":game["transport"],"retry":data["retry"],
                       "steps":[{**s,"command":step_command(a.game,s,a,"preview")} for s in game["steps"]]}
             if a.game == "gf2":
+                from gf2_cycle import AUTONOMOUS, selected_profile
+                choice = selected_profile(a.gf2_profile)
+                result["daily_profile"] = choice
+                result["dorm_reward"] = "dorm-recreation-rewards"
+                if choice["profile"] == AUTONOMOUS:
+                    result["cycle_core"] = "autonomous-cycle"
+                    result["steps"] = [s for s in result["steps"] if s["id"] != "breakthrough-sweep"]
+                    result["cycle_core_requires_verified_settings"] = True
                 result["native_alternatives"] = [{**s,"command":step_command("gf2",s,a,"preview")}
                                                   for s in GF_NATIVE.values()]
             code = 0
@@ -369,8 +399,8 @@ def main(argv=None):
             data = load_workflows(a.config or config_path("daily-workflows.json"), a.game)
             game = data["games"][a.game]
             matches = [s for s in game["steps"] if s["id"] == a.step]
-            if not matches and a.game=="gf2" and a.step in GF_NATIVE:
-                matches = [GF_NATIVE[a.step]]
+            if not matches and a.game=="gf2":
+                matches = [entry for entry in (GF_NATIVE.get(a.step),GF_PROFILE_STEPS.get(a.step)) if entry]
             if not matches: raise ValueError("Unknown step; list it using plan")
             step = matches[0]
             cmd = step_command(a.game,step,a,a.mode)
@@ -397,10 +427,10 @@ def main(argv=None):
                         if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
                             from maa_source import checkout
                             python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
-                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] == "gf2_native.py":
+                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:
                             from project_paths import install_path
                             python = str(install_path("gf2") / "python/python.exe")
-                        if cmd[0] in {"endfield_cloud.py", "gf2_native.py"}:
+                        if cmd[0] in {"endfield_cloud.py", "gf2_native.py","gf2_cycle.py"}:
                             cmd.append("--workflow-output")
                         code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
                                              data["retry"],read_only)

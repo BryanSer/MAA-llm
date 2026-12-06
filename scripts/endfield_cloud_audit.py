@@ -24,7 +24,17 @@ def validate_activity(proof):
     return activity == 100 and sorted(tiers) == [20, 40, 60, 80, 100]
 
 
-def checked_step(root, day, step):
+def validate_currency(proof, evidence_sha256):
+    if (not isinstance(proof, dict) or proof.get("evidence_sha256") != evidence_sha256
+            or proof.get("tier") != 5 or proof.get("reward") != "T-Creds"
+            or proof.get("single_reward_verified") is not True):
+        raise ValueError("Verify the live tier-five currency stage, reward and screenshot")
+    cost, remaining = proof.get("sanity_cost"), proof.get("sanity_remaining")
+    if type(cost) is not int or type(remaining) is not int or not 0 <= remaining < cost <= 360:
+        raise ValueError("Natural sanity must be below the reviewed single reward cost")
+
+
+def checked_step(root, day, step, *, include_post_fight=True):
     if step.startswith("transfer-"):
         import endfield_valley_transfer as valley
         node = step.removeprefix("transfer-")
@@ -38,12 +48,20 @@ def checked_step(root, day, step):
             return "verified"
         return record["status"]
 
-    file = root / "state" / f"endfield-cloud-{day}-{step}.attempt.json"
+    from endfield_cloud import active_attempt_file, attempt_file, navigation_reconciled
+    if step == "claim-daily-rewards" and include_post_fight and attempt_file(root, day, step + "-post-fight").exists():
+        return checked_step(root, day, step + "-post-fight")
+    file = active_attempt_file(root, day, step)
+    if file != attempt_file(root, day, step) and not file.exists():
+        return "navigation_reconciled_retry_pending"
     report = json.loads(file.read_text("utf8"))
     if (report["step"], report["game_day"], report["controller"]) != (step, day, "CloudWeb"):
         raise ValueError("Receipt scope mismatch")
     status = report["status"]
     if status not in ("visually_verified", "observed"):
+        if status == "failed" and step in {"inventory", "environment-monitoring"} and navigation_reconciled(root, day, step):
+            return {"inventory": "inventory_sync_failed_before_combat",
+                    "environment-monitoring": "partial_water_chimes_unrecorded"}[step]
         return status
     scope = cloud_extra(step)
     if status == "observed" and not scope:
@@ -65,10 +83,12 @@ def checked_step(root, day, step):
             submitted = json.loads((run / "request.json").read_text("utf8"))
             if any(submitted.get(k) != report[k] for k in ("step", "game_day", "controller", "commit", "entry")):
                 raise ValueError("Saved request does not match this task receipt")
-    if step == "claim-daily-rewards":
+    if step in ("claim-daily-rewards", "claim-daily-rewards-post-fight"):
         facts = report.get("result_review", {})
         if facts.get("evidence_sha256") != proof["sha256"] or not validate_activity(facts):
             return "partial_activity"
+    if step == "currency-highest":
+        validate_currency(report.get("result_review"), proof["sha256"])
     if step in NATIVE_REVIEW:
         from endfield_mxu_basic import check_native_review
         check_native_review(root, step, report.get("result_review", {}), day, fresh=False)

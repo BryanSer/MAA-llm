@@ -39,7 +39,7 @@ def install_missing(path, data):
         temp_path.unlink()
 
 
-def asset(folder, name, url, digest, download):
+def asset(folder, name, url, digest, download, *, referer=None):
     path = folder / name
 
     def verify(data):
@@ -54,7 +54,8 @@ def asset(folder, name, url, digest, download):
         raise FileNotFoundError(
             f"Missing {name}. Use --download to prepare the assets."
         )
-    with urllib.request.urlopen(url, timeout=60) as response:
+    request = urllib.request.Request(url, headers={"Referer": referer, "User-Agent": "Mozilla/5.0"}) if referer else url
+    with urllib.request.urlopen(request, timeout=60) as response:
         data = response.read()
     verify(data)
     install_missing(path, data)

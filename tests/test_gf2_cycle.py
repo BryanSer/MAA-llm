@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from argparse import Namespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import gf2_cycle as cycle
+import workflow
+
+
+class CycleTests(unittest.TestCase):
+    def detect(self, phase, *anchors):
+        allowed = {(tuple(roi), pattern) for roi, pattern in anchors}
+        return cycle.classify(phase, lambda roi, expr: ["hit"] if (tuple(roi), expr) in allowed else [])
+
+    def test_names_and_invalid_profile(self):
+        self.assertEqual(cycle.profile(cycle.LEGACY)["name"], "非自主循环自动化")
+        self.assertEqual(cycle.profile(cycle.AUTONOMOUS)["name"], "自主循环自动化")
+        with self.assertRaises(ValueError):
+            cycle.profile("guess")
+
+    def test_start_needs_page_and_button_no_modal(self):
+        self.assertEqual(self.detect("cycle", cycle.START)["state"], "unknown")
+        self.assertEqual(self.detect("cycle", *cycle.WRITE_ANCHORS["cycle"])["state"], "ready")
+        self.assertEqual(self.detect("cycle", *cycle.WRITE_ANCHORS["cycle"], cycle.DENY)["state"], "modal")
+
+    def test_existing_result_is_never_ready(self):
+        self.assertEqual(self.detect("cycle", cycle.END, cycle.END_CONFIRM)["state"], "ended")
+        self.assertEqual(self.detect("dismiss-cycle-result", cycle.END_CONFIRM)["state"], "unknown")
+
+    def test_running_and_two_anchor_settlement(self):
+        self.assertEqual(self.detect("cycle", cycle.RUNNING)["state"], "running")
+        self.assertEqual(self.detect("cycle", cycle.END)["state"], "unknown")
+        self.assertEqual(self.detect("cycle", cycle.END, cycle.END_CONFIRM)["state"], "ended")
+
+    def watch(self, states, seconds, signatures, row):
+        feed=iter(states)
+        def capture(label):
+            state=next(feed)
+            return {"state":state}, {"path":label+".png","captured_at":label}
+        with patch.object(cycle, "cycle_signature", side_effect=signatures):
+            cycle.monitor_cycle(capture,Path("."),row,"day",lambda:"day",
+                                clock=lambda:next(seconds),wait=lambda _:None)
+
+    def test_active_visual_change_and_running_extend_beyond_original_timeout(self):
+        row={}
+        self.watch(["running","unknown","unknown","ended","ended"],
+                   iter([0,110,220,320,326,332]),
+                   [bytes(16),bytes([40])*16,bytes([100])*16,bytes([100])*16],row)
+        self.assertEqual(row["status"],"native_effect_verified")
+        self.assertEqual(len(row["settlement_images"]),2)
+
+    def test_motion_does_not_equal_settlement(self):
+        row={}
+        with self.assertRaisesRegex(RuntimeError, "settlement not observed"):
+            self.watch(["running","unknown","unknown"],
+                       iter([0,50,125,171]),[bytes(16)]*3,row)
+        self.assertNotIn("status",row)
+        self.assertIn("after_image",row)
+
+    def test_frozen_running_banner_is_not_continual_progress(self):
+        row={}
+        with self.assertRaisesRegex(RuntimeError,"settlement not observed"):
+            self.watch(["running","running","running"],
+                       iter([0,1,60,122]),[bytes(16)]*3,row)
+        self.assertNotIn("status",row)
+        self.assertEqual(row["monitor_state"],"running")
+
+    def test_running_does_not_exceed_hard_limit(self):
+        with self.assertRaisesRegex(RuntimeError, "settlement not observed"):
+            self.watch(["running"],iter([0,cycle.CYCLE_HARD_LIMIT]),[bytes(16)],{})
+
+    def test_dorm_missing_button_not_verified(self):
+        self.assertEqual(self.detect("dorm", cycle.DORM_CLAIM)["state"], "unknown")
+        self.assertEqual(self.detect("dorm", cycle.EVENT_TAB, cycle.EVENT_HEADER, cycle.EVENT_PROGRESS)["state"],
+                         "claim_not_visible")
+        self.assertEqual(self.detect("dorm", *cycle.WRITE_ANCHORS["dorm"])["state"], "ready")
+
+    def test_existing_attempt_not_resubmitted(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = cycle.journal_root(root) / "2026-12-04" / "cycle-guarded.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"status":"reserved_no_replay"}))
+            with patch.object(cycle, "click_once") as click:
+                result = cycle.run_scope(root, "cycle", None, None, None, None, None,
+                                         lambda: "2026-12-04", None)
+                self.assertEqual(result["status"], "already_reserved_no_replay")
+                click.assert_not_called()
+
+    def test_workflow_start_requires_settings_review(self):
+        step = workflow.GF_PROFILE_STEPS["autonomous-cycle"]
+        with self.assertRaises(ValueError):
+            workflow.step_command("gf2", step, Namespace(reviewed_settings=False), "execute")
+        cmd = workflow.step_command("gf2", step, Namespace(reviewed_settings=True), "execute")
+        self.assertIn("--reviewed-settings", cmd)
+        self.assertIn("--execute", cmd)
+        self.assertNotIn("--execute", workflow.step_command("gf2", step, Namespace(), "preview"))

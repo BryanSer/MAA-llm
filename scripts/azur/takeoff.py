@@ -70,6 +70,14 @@ def select_flying_mount(client, frame, template, record):
     first = mount_card(frame, template)
     frame = client.frame()
     second = mount_card(frame, template) if mount_wheel(frame) else None
+    if first is None or second is None:
+        # The title can render before the portraits. Wait without input for
+        # a distinct match, then verify it again on a separate current frame.
+        frame = client.wait(lambda im: mount_wheel(im) and mount_card(im,template),
+                            description=f"fully rendered {MOUNT_NAME} wheel portrait")
+        first = mount_card(frame,template)
+        frame = client.frame()
+        second = mount_card(frame,template) if mount_wheel(frame) else None
     if first is None or second is None or first[0] != second[0] or math.dist(first[1],second[1]) > 12:
         raise RuntimeError(f"No unique stable {MOUNT_NAME} portrait in the configured mount wheel")
     client.click(second[1])

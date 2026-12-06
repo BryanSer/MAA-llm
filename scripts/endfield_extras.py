@@ -7,7 +7,7 @@ from endfield_common import (ROOT, APP, VERSION, FRAMEWORK, day, now, instance_i
     live_versions, idle_states, capture, log_position, collect_log, safety_errors, task_body)
 from endfield_safe import state_success
 
-POLICY_SHA256 = "df5a475909fd1897759a9baea1b8289378a7a0ca9cf81dd29fbc82de69feac86"
+POLICY_SHA256 = "8ceb7a90dc4249232fa18ac1948137575f8c16e17b4e8e5ee97c3f807b23bd85"
 PHASES = ("gifts", "delivery", "tail", "recycle", "credit-claim", "credit-buy", "credit-refresh", "credit-review")
 CREDIT_STOP = ("AutoGetCredits", "CreditShoppingBuyPriority2", "CreditShoppingBuyPriority3",
     "CreditShoppingBuyBlacklist", "CreditShoppingPrudentRefresh",
@@ -18,7 +18,7 @@ OUTCOMES = {
     "tail": ("claimed", "pending_acceptance", "pending_delivery", "nothing_claimable"),
     "recycle": ("collected", "nothing_collectible"),
     "credit-claim": ("claimed", "nothing_claimable"),
-    "credit-buy": ("purchased", "sold_out", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"),
+    "credit-buy": ("purchased", "sold_out", "not_on_shelf", "not_discounted", "unaffordable", "item_price_limit", "budget_limit"),
     "credit-refresh": ("refreshed",),
     "credit-review": ("daily_limit_used_up", "budget_limit", "refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"),
 }
@@ -32,7 +32,19 @@ def policy():
         raise ValueError("Extra policy changed; review code and policy together")
     return read(p)
 
-def scope(phase, region=None, unit=None, cycle=0):
+def credit_min_discount(policy_config=None):
+    minimum = (policy_config if policy_config is not None else policy())["limits"]["credit_min_discount_percent"]
+    if type(minimum) is not int or not 1 <= minimum <= 100:
+        raise ValueError("Invalid credit discount floor")
+    return minimum
+
+
+def credit_discount_pattern(policy_config=None):
+    values = "|".join(map(str, range(credit_min_discount(policy_config), 101)))
+    return r"^[-−－]\s*(?:" + values + r")\s*[%％]$"
+
+
+def scope(phase, region=None, unit=None, cycle=0, *, cloud=False):
     p = policy()
     if phase not in PHASES or type(cycle) is not int or not 0 <= cycle <= (100 if phase=="gifts" else 4):
         raise ValueError("Invalid phase/cycle")
@@ -43,7 +55,8 @@ def scope(phase, region=None, unit=None, cycle=0):
     elif phase in ("tail", "recycle"):
         if region not in p["depots"] or unit is not None: raise ValueError("Explicit region required")
     elif phase == "credit-buy":
-        if region is not None or unit not in p["credit_items"]: raise ValueError("Only gacha resources")
+        if region is not None or unit not in (p["credit_items"] if cloud else ("Oroberyl","ArsenalTicket")):
+            raise ValueError("Item is not in this route's allowed credit list")
     elif region is not None or unit is not None:
         raise ValueError("Unexpected region/unit")
     if phase != "gifts" and not phase.startswith("credit-") and cycle != 0: raise ValueError("Unexpected cycle")
@@ -114,9 +127,9 @@ def gift_shelf(shelf):
     return {"game":"endfield","region":"valleyiv","offers":result,"remaining_balance":balance,
             "unreviewed_gifts":sorted(set(p["gifts"])-{unit for unit,_ in seen}),"game_action_performed":False}
 
-def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None):
+def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None, *, cloud=False):
     """Construct exact overrides without reading an installed game or making API calls."""
-    key = scope(phase, region, unit, cycle); p = policy(); review = review or {}
+    key = scope(phase, region, unit, cycle, cloud=cloud); p = policy(); review = review or {}
     ps = copy.deepcopy(p["base"])
     guard = {"DotExtraEnd": {"recognition": "DirectHit", "action": "DoNothing", "next": []}}
     entry = ""
@@ -195,7 +208,9 @@ def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None
                 "item_ids": [p["credit_items"][unit]]}, "attach": {
                 "IconRecognition.item_ids."+item: item == p["credit_items"][unit]
                 for item in list(p["credit_items"].values())+["item_gold"]}}
-            guard["CreditShoppingPriority1Discount"] = {"recognition": "DirectHit"}
+            guard["CreditShoppingPriority1Discount"] = (
+                {"expected": [credit_discount_pattern(p)]} if unit in {"Protoprism","TCreds"}
+                else {"recognition": "DirectHit"})
             guard["CreditShoppingPriority1ReserveCreditGate"] = {"recognition": "DirectHit"}
             # Price and balance must match the fresh supervisor review before confirmation.
             price = review.get("price", -1); balance = review.get("balance", -1)
@@ -223,7 +238,7 @@ def make_plan(phase, region=None, unit=None, cycle=0, instance=None, review=None
         "selected_task_id": "dot-extra-"+key, "pipeline_override": json.dumps(ps, ensure_ascii=False)}]
     return {"schema": 1, "game": "endfield", "game_day": day(), "phase": phase, "region": region,
         "unit": unit, "cycle": cycle, "scope": key, "instance": instance_id(instance),
-        "policy_sha256": POLICY_SHA256, "limits": p["limits"], "supervision_required": True,
+        "policy_sha256": POLICY_SHA256, "cloud_policy": cloud, "limits": p["limits"], "supervision_required": True,
         "tasks": tasks, "tail_payment": "pending is not paid",
         "resource_limit_boundary": "Gift/cargo quantities require live review; native fill is not an independent OCR budget meter"}
 
@@ -245,6 +260,7 @@ def validate_review(plan, review, root=ROOT, fresh=True):
         raise ValueError("Review must be timezone-aware and fresh")
     ev = review["evidence"]; evidence(ev["path"], ev["sha256"], fresh, root)
     phase = plan["phase"]; lim = policy()["limits"]
+    item_cap = lim["credit_daily_spend"] if plan.get("cloud_policy") else lim["credit_item_max_price"]
     def integer(name, lo, hi):
         v = review.get(name)
         if type(v) is not int or not lo <= v <= hi: raise ValueError("Invalid reviewed "+name)
@@ -280,9 +296,16 @@ def validate_review(plan, review, root=ROOT, fresh=True):
         if phase == "gifts" and review["outcome"] == "unaffordable" and (
                 review.get("stock", 0) <= 0 or gift_quantity(review, lim) != 0):
             raise ValueError("Verify gift stock and insufficient Valley bills")
-        if review["outcome"] == "not_discounted" and (review.get("full_price_reviewed") is not True
+        if phase == "gifts" and review["outcome"] == "not_discounted" and (review.get("full_price_reviewed") is not True
                 or review.get("discount") not in (None, "", "0%", "-0%")):
             raise ValueError("Need actual full-price gift evidence")
+        if phase == "credit-buy" and review["outcome"] == "not_discounted":
+            if plan["unit"] not in {"Protoprism","TCreds"} or review.get("all_matching_offers_checked") is not True:
+                raise ValueError("Verify all visible matching offers and their discounts")
+            badges = review.get("offer_discounts")
+            if (not isinstance(badges,list) or not badges
+                    or any(badge is not None and gift_discount(badge) >= credit_min_discount() for badge in badges)):
+                raise ValueError(f"An offer discounted by at least {credit_min_discount()}% must be reviewed as a target, not skipped")
         if phase == "credit-buy" and review["outcome"] in {"unaffordable", "item_price_limit"}:
             price = integer("price", 1, 2**53)
             balance = integer("balance", 0, 2**53)
@@ -290,7 +313,7 @@ def validate_review(plan, review, root=ROOT, fresh=True):
                 raise ValueError("Credit currency required")
             if review["outcome"] == "unaffordable" and balance >= price:
                 raise ValueError("Insufficient balance must be supported by visible price and balance")
-            if review["outcome"] == "item_price_limit" and price <= lim["credit_item_max_price"]:
+            if review["outcome"] == "item_price_limit" and price <= item_cap:
                 raise ValueError("Item price does not exceed its cap")
         return 0
     if phase == "gifts":
@@ -314,7 +337,9 @@ def validate_review(plan, review, root=ROOT, fresh=True):
             raise ValueError("Inspect each depot material/quantity; do not infer from another depot")
         if review.get("transfer_available") is not True: raise ValueError("Transfer must be visible; no accept/route fallback")
     if phase == "credit-buy":
-        price = integer("price", 1, lim["credit_item_max_price"])
+        if plan["unit"] in {"Protoprism","TCreds"} and gift_discount(review.get("discount")) < credit_min_discount():
+            raise ValueError(f"Discounted item requires at least {credit_min_discount()}% off")
+        price = integer("price", 1, item_cap)
         integer("balance", price, 2**53)
         if review.get("currency") != "Credits": raise ValueError("Credit currency required")
         return price
@@ -359,7 +384,7 @@ def previous(plan, root=ROOT):
         records.append(validate_record(p, root, plan["game_day"]))
     return records
 
-def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
+def preflight_budget(plan, review, root=ROOT, *, cloud_records=(), cloud_policy=False):
     if (plan["phase"] == "gifts" and review.get("outcome") not in NO_ACTION
             and gift_discount(review.get("discount")) != 80):
         raise ValueError("Only exact -80% Valley gifts may be purchased")
@@ -368,6 +393,9 @@ def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
     if plan["phase"] == "delivery" and not any(r["phase"]=="tail" and r["region"]==plan["region"] for r in records):
         raise ValueError("Inspect/claim this region transferred tail payments before new packing")
     if plan["phase"].startswith("credit-"):
+        targets = tuple(policy()["credit_items"]) if cloud_policy else ("Oroberyl","ArsenalTicket")
+        if not cloud_policy and plan.get("unit") in {"Protoprism","TCreds"}:
+            raise ValueError("These offers are enabled only on the reviewed CloudWeb route")
         if any(r["phase"] == "credit-review" for r in records):
             raise ValueError("Credit is already closed for this game day")
         spent = sum(r["reserved_cost"] for r in records if r["phase"].startswith("credit-"))
@@ -377,7 +405,7 @@ def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
         if spent+cost > cap: raise ValueError("Daily credit budget exceeded")
         if plan["phase"]=="credit-buy" and review.get("outcome")=="budget_limit":
             price=review.get("price")
-            if type(price) is not int or not 1<=price<=policy()["limits"]["credit_item_max_price"] or spent+price<=cap:
+            if type(price) is not int or not 1<=price<=(cap if cloud_policy else policy()["limits"]["credit_item_max_price"]) or spent+price<=cap:
                 raise ValueError("Budget-limited item must exceed the remaining recorded daily budget")
         phases = [(r["phase"],r["cycle"],r["unit"]) for r in records]
         if plan["phase"] != "credit-claim" and ("credit-claim",0,None) not in phases:
@@ -385,13 +413,13 @@ def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
         if plan["cycle"] and ("credit-refresh",plan["cycle"]-1,None) not in phases:
             raise ValueError("Previous shelf refresh not verified")
         if plan["phase"] == "credit-refresh":
-            if any(("credit-buy",plan["cycle"],u) not in phases for u in policy()["credit_items"]):
-                raise ValueError("Review both gacha resources before refresh")
+            if any(("credit-buy",plan["cycle"],u) not in phases for u in targets):
+                raise ValueError("Review all allowed items before refresh")
         if plan["phase"] == "credit-review":
             if review.get("targets_reviewed_first") is not True: raise ValueError("Inspect remaining target shelf")
             final_cycle = max((r["cycle"]+1 for r in records if r["phase"]=="credit-refresh"),default=0)
-            if any(("credit-buy",final_cycle,u) not in phases for u in policy()["credit_items"]):
-                raise ValueError("Final shelf requires both target records, even when budget is limited")
+            if any(("credit-buy",final_cycle,u) not in phases for u in targets):
+                raise ValueError("Final shelf requires all target records, even when budget is limited")
             outcome = review["outcome"]
             limits = policy()["limits"]
             if outcome in {"refresh_unaffordable", "refresh_budget_limit", "reviewed_policy_stop"}:
@@ -408,7 +436,7 @@ def preflight_budget(plan, review, root=ROOT, *, cloud_records=()):
                 if outcome == "reviewed_policy_stop":
                     if final_cycle == 0 or review.get("leave_current_shelf") is not True:
                         raise ValueError("A confirmed refresh and explicit decision to preserve the current shelf are required")
-                    allowed = {"sold_out", "purchased", "not_on_shelf", "unaffordable", "item_price_limit", "budget_limit"}
+                    allowed = {"sold_out", "purchased", "not_on_shelf", "not_discounted", "unaffordable", "item_price_limit", "budget_limit"}
                     if any(r["outcome"] not in allowed for r in records if r["phase"] == "credit-buy" and r["cycle"] == final_cycle):
                         raise ValueError("Unresolved target on final shelf")
     return cost
@@ -420,11 +448,11 @@ def verify_recycle_review(region, review, *, empty):
         raise ValueError("Review the exact region's gathering reminders and current remote collection availability")
 
 
-def mxu_extra_plan(phase, region, unit, cycle, instance, review):
+def mxu_extra_plan(phase, region, unit, cycle, instance, review, *, cloud=False):
     """Native v3.3.0 credit, Valley gift and regional recycle scopes."""
     if phase not in ("gifts", "recycle") and not (phase or "").startswith("credit-"):
         raise ValueError("This MXU entry supports Valley gifts, credit shopping and regional recycle")
-    plan = make_plan(phase,region,unit,cycle,instance,review)
+    plan = make_plan(phase,region,unit,cycle,instance,review,cloud=cloud)
     if phase == "recycle" and review:
         verify_recycle_review(region, review, empty=review.get("outcome") == "nothing_collectible")
     if phase == "credit-buy":
@@ -433,11 +461,11 @@ def mxu_extra_plan(phase, region, unit, cycle, instance, review):
         # v3.3's default offset belongs to its discount icon. We select by the item's own box.
         patches[-1]["CreditShoppingBuyPriority1"]["target_offset"] = [0,0,0,0]
         if review.get("screen") == "purchase_dialog":
-            if not review.get("exact_product_dialog_reviewed"):
+            if unit in {"Protoprism","TCreds"} or not review.get("exact_product_dialog_reviewed"):
                 raise ValueError("Review the exact product in the purchase dialog")
             task["entry"] = "CreditShoppingBuyConfirm"
-        title = {"Oroberyl":"嵌晶玉","ArsenalTicket":"武库配额"}[unit]
-        patches[-1]["DotCreditProduct"] = {"recognition":"OCR","roi":[418,122,370,145],"expected":[title]}
+        title = {"Oroberyl":"嵌晶玉","ArsenalTicket":"武库配额","Protoprism":"协议棱柱","TCreds":"折金票"}[unit]
+        patches[-1]["DotCreditProduct"] = {"recognition":"OCR","roi":[418,122,370,145],"expected":["^"+title+"$"]}
         patches[-1]["CreditShoppingBuyConfirm"]["recognition"]["param"]["all_of"].append("DotCreditProduct")
         task["pipeline_override"] = json.dumps(patches,ensure_ascii=False)
     return plan
@@ -627,7 +655,7 @@ def cloud_extra(step):
 def cloud_extra_request(step, review):
     phase, region, unit, cycle = cloud_extra(step)
     args = (phase, region, unit, cycle, None, review)
-    plan = make_plan(*args) if phase == "tail" else mxu_extra_plan(*args)
+    plan = make_plan(*args) if phase == "tail" else mxu_extra_plan(*args, cloud=True)
     if not plan["tasks"]:
         return plan, None, {}
     task = plan["tasks"][0]
@@ -636,6 +664,14 @@ def cloud_extra_request(step, review):
     overrides = {}
     for part in parts:
         overrides.update(part)
+    if (phase == "credit-buy" and unit in {"Protoprism","TCreds"} and not review.get("outcome")
+            and review.get("screen") != "shelf"):
+        raise ValueError("Discounted CloudWeb offer requires a reviewed exact shelf card")
+    if phase == "credit-buy" and review.get("screen") == "shelf":
+        # Choose the verified card interior, not a bottom label or a neighboring tile.
+        # Match its exact title in the reviewed card and, for prisms, the local badge.
+        from endfield_cloud_shopping import shelf_patch
+        overrides.update(shelf_patch(unit, review, overrides))
     return plan, task["entry"], overrides
 
 

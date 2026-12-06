@@ -76,11 +76,8 @@ def travel(client, atlas, target, exclude=None, allowed_node=None):
     raise WaypointUnavailable("No remaining same-map waypoint could be selected")
 
 
-def travel_to_node(client, atlas, node):
-    import cv2
-    import numpy as np
-    from azp.cloud_config import LOGICAL_WIDTH, LOGICAL_HEIGHT
-
+def select_map(client, atlas):
+    """Display and register a region without teleporting the player."""
     im = open_map(client)
     if map_fit(atlas, im) is None:
         control = [
@@ -103,6 +100,26 @@ def travel_to_node(client, atlas, node):
         view = client.wait(lambda f: len(zone_buttons(f)) == 1)
         client.click(zone_buttons(view)[0])
         im = client.wait(lambda f: map_title(f) and map_fit(atlas, f) is not None)
+    return im
+
+
+def pan_map(client, frame, start, delta):
+    """Swipe in window pixels from 1920x1080 logical map coordinates."""
+    sx, sy = start
+    dx, dy = delta
+    wx, wy = frame.width / 1920, frame.height / 1080
+    client.check()
+    if not client.maa.post_swipe(round(sx*wx), round(sy*wy),
+                                 round((sx+dx)*wx), round((sy+dy)*wy), 560).wait().succeeded:
+        raise RuntimeError("MaaFramework map pan failed")
+
+
+def travel_to_node(client, atlas, node):
+    import cv2
+    import numpy as np
+    from azp.cloud_config import LOGICAL_WIDTH, LOGICAL_HEIGHT
+
+    im = select_map(client, atlas)
     # Pan a bounded viewport step and rematch, never click an off-screen projection.
     previous = None
     failed_pans = 0
@@ -145,21 +162,13 @@ def travel_to_node(client, atlas, node):
             previous = x, y
             dx, dy = np.clip(np.array((960 - x, 530 - y)), (-490, -320), (490, 320))
             sx, sy = ((845, 575), (1080, 460), (820, 420))[failed_pans]
-            wx, wy = im.width / 1920, im.height / 1080
-            if (
-                not client.maa.post_swipe(
-                    round(sx * wx),
-                    round(sy * wy),
-                    round((sx + dx) * wx),
-                    round((sy + dy) * wy),
-                    560,
-                )
-                .wait()
-                .succeeded
-            ):
-                raise RuntimeError("MaaFramework map pan failed")
+            pan_map(client, im, (sx, sy), (dx, dy))
         time.sleep(0.8)
         im = client.frame()
+    client.check()
+    if not client.backend.move_to(*icon, gw=client.window):
+        raise RuntimeError("Could not position the map pointer over the teleport")
+    time.sleep(.35)
     client.click(icon)
     return finish_node_selection(client, atlas, node)
 
