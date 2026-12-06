@@ -22,6 +22,12 @@ class CycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cycle.profile("guess")
 
+    def test_both_profiles_keep_independent_reward_checks(self):
+        for mode in (cycle.LEGACY, cycle.AUTONOMOUS):
+            items = cycle.profile(mode)["supplements"]
+            self.assertIn("班组补给领取", items)
+            self.assertIn("调度收益领取", items)
+
     def test_start_needs_page_and_button_no_modal(self):
         self.assertEqual(self.detect("cycle", cycle.START)["state"], "unknown")
         self.assertEqual(self.detect("cycle", *cycle.WRITE_ANCHORS["cycle"])["state"], "ready")
@@ -61,17 +67,22 @@ class CycleTests(unittest.TestCase):
         self.assertNotIn("status",row)
         self.assertIn("after_image",row)
 
-    def test_frozen_running_banner_is_not_continual_progress(self):
+    def test_static_running_banner_remains_running_past_stall_limit(self):
         row={}
-        with self.assertRaisesRegex(RuntimeError,"settlement not observed"):
-            self.watch(["running","running","running"],
-                       iter([0,1,60,122]),[bytes(16)]*3,row)
-        self.assertNotIn("status",row)
-        self.assertEqual(row["monitor_state"],"running")
+        self.watch(["running","running","running","ended","ended"],
+                   iter([0,1,60,122,200,206]),[bytes(16)]*4,row)
+        self.assertEqual(row["status"],"native_effect_verified")
 
-    def test_running_does_not_exceed_hard_limit(self):
-        with self.assertRaisesRegex(RuntimeError, "settlement not observed"):
-            self.watch(["running"],iter([0,cycle.CYCLE_HARD_LIMIT]),[bytes(16)],{})
+    def test_running_banner_wins_over_background_modal_text(self):
+        self.assertEqual(self.detect("cycle", cycle.RUNNING, cycle.DENY)["state"], "running")
+
+    def test_active_cycle_at_hard_limit_is_paused_not_failed_or_complete(self):
+        row={}
+        self.watch(["running", "unknown"], iter([0,1,cycle.CYCLE_HARD_LIMIT]),
+                   [bytes(16),bytes([75])*16],row)
+        self.assertEqual(row["status"],"cycle_monitor_deferred")
+        self.assertTrue(row["do_not_retry"])
+        self.assertNotIn("settlement_images",row)
 
     def test_dorm_missing_button_not_verified(self):
         self.assertEqual(self.detect("dorm", cycle.DORM_CLAIM)["state"], "unknown")

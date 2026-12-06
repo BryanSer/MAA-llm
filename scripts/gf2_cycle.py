@@ -17,7 +17,7 @@ ORDERS = ([475, 0, 310, 90], r"^每日订单$")
 CYCLE_ENTRY = ([49, 645, 99, 29], r"^自主循环$")
 CYCLE_SETTING = ([990, 642, 157, 45], r"^加入循环(?:队列|列队)$")
 START = ([141, 630, 111, 39], r"^开始循环$")
-RUNNING = ([508, 650, 180, 36], r"^循环进行中[\s—–…－-]*$")
+RUNNING = ([508, 650, 180, 36], r"^循环进行中[\s—–…－一-]*$")
 CYCLE_HARD_LIMIT = 20 * 60
 CYCLE_STALL_LIMIT = 120
 END = ([550, 38, 180, 42], r"^循环结束$")
@@ -54,7 +54,7 @@ WRITE_ANCHORS = {"cycle":(CYCLE_SETTING,START),
 
 
 def profile(name):
-    supplements = ["免费补给", "邮件", "五队调度和周档", "喝茶、烹调、浇水",
+    supplements = ["免费补给", "班组补给领取", "邮件", "调度收益领取", "五队调度和周档", "喝茶、烹调、浇水",
                    "宿舍意趣事件", "活动物资", "独立验收活跃和奖励"]
     if name == LEGACY:
         return {"profile": name, "name": "非自主循环自动化", "core": "现有逐项日常", "supplements": supplements}
@@ -96,10 +96,10 @@ def classify(phase, scan):
             if len(names) == 1:
                 rows.append({"name":names[0],"status":outcomes[0] if len(outcomes)==1 else "unknown"})
         return {"state":"ended","rows":rows,"all_items_verified":False}
-    if scan(*DENY):
-        return {"state":"modal"}
     if yes(RUNNING):
         return {"state":"running"}
+    if scan(*DENY):
+        return {"state":"modal"}
     if yes(CYCLE_SETTING) and yes(START):
         return {"state":"ready"}
     return {"state":"unknown"}
@@ -168,7 +168,6 @@ def cycle_moved(previous, current):
 def monitor_cycle(capture, folder, row, today, day, *, clock=time.monotonic, wait=time.sleep):
     start=last_progress=clock()
     previous=None
-    previous_state=None
     endings=[]
     index=0
     while True:
@@ -188,12 +187,18 @@ def monitor_cycle(capture, folder, row, today, day, *, clock=time.monotonic, wai
         else:
             endings=[]
         current=cycle_signature(folder/Path(image["path"]).name)
-        if (facts["state"]=="running" and previous_state!="running") or cycle_moved(previous,current):
+        moving = cycle_moved(previous,current)
+        if facts["state"]=="running" or moving:
             last_progress=moment
             row["last_progress_at"]=image["captured_at"]
         previous=current
-        previous_state=facts["state"]
-        row["monitor_state"]="running" if facts["state"]=="running" else "waiting_for_settlement"
+        row["monitor_state"] = ("running" if facts["state"]=="running" else
+                                "moving_in_cycle" if moving else "waiting_for_settlement")
+        if moment-start>=CYCLE_HARD_LIMIT and (moving or facts["state"]=="running"):
+            row.update(status="cycle_monitor_deferred", monitor_state="running",
+                       reason="Observation window ended while the cycle was active; resume read-only observation",
+                       game_action_performed=True, do_not_retry=True)
+            return
         if moment-start>=CYCLE_HARD_LIMIT or moment-last_progress>=CYCLE_STALL_LIMIT:
             raise RuntimeError("Cycle settlement not observed; preserve last frames and do not replay")
         index+=1
@@ -259,7 +264,9 @@ def run_scope(root, phase, ident, check, tasker, observe, utcnow, day, save):
         else:
             raise RuntimeError("No terminal evidence; do not replay")
     except BaseException as exc:
-        row.update(status="effect_unverified", reason=str(exc), do_not_retry=True)
+        status = ("cycle_monitor_deferred" if phase == "cycle" and
+                  row.get("monitor_state") in {"running", "moving_in_cycle"} else "effect_unverified")
+        row.update(status=status, reason=str(exc), do_not_retry=True)
     finally:
         save(path,row)
     return row
@@ -344,7 +351,7 @@ def main(argv=None):
                     report = {"phase":args.phase,"action_id":click_once(tasker,root,"DotGF2Navigation",NAV.get(args.phase,()),check,target=TARGETS.get(args.phase),recognition=recognition),
                               "navigation_sent":True,"game_action_performed":False}
         print(("MAA_WORKFLOW_RESULT=" if args.workflow_output else "")+json.dumps(report,ensure_ascii=False))
-        return 3 if report.get("status") == "effect_unverified" else 0
+        return 3 if report.get("status") in {"effect_unverified", "cycle_monitor_deferred"} else 0
     except (Blocked,OSError,ValueError,KeyError,RuntimeError,TypeError,AttributeError) as exc:
         print(("MAA_WORKFLOW_RESULT=" if args.workflow_output else "")+
               json.dumps({"status":"blocked","reason":str(exc),"game_action_performed":False},ensure_ascii=False))

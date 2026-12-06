@@ -310,7 +310,7 @@ def guard_pending(root):
     """Never allow another gameplay adapter to overwrite an unresolved effect."""
     for path in journal_root(root).glob("*/*.json"):
         data=json.loads(path.read_text("utf8"))
-        if data.get("status") in ("reserved_no_replay","effect_unverified"):
+        if data.get("status") in ("reserved_no_replay","effect_unverified","cycle_monitor_deferred"):
             from supervised_evidence import Blocked
             raise Blocked("Unsettled GF2 native operation: "+path.parent.name+"/"+path.name)
 
