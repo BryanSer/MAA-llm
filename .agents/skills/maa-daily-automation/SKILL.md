@@ -16,10 +16,11 @@ description: 管理 MAA-llm 的三游戏日常编排、共享运行目录、证�
 
 ## 05:00 四款游戏定时批次
 
-按 [定时批次](../../../docs/SCHEDULED-DAILY.md) 从
-`python scripts/scheduled_daily.py preflight` 开始，先逐一关闭并验证四款游戏；随后按
-`next` 的顺序运行：明日方舟 MuMu #0、少前 2 MuMu #1（自主循环）、
-终末地 CloudWeb、蓝色星原 CloudShell。只关闭可核实的闲置目标，有待定提交、活跃
-任务或 STOP 不操作。每款任务结束前核对体力和每日活跃奖励，退出后用
-`record` 生成该游戏报告，发送成功后用 `reported` 确认，才进入下一款。
-无法核实的值保留为未知；最多三次安全尝试，禁止盲目重放。
+按 [定时批次](../../../docs/SCHEDULED-DAILY.md) 从 `python scripts/scheduled_daily.py next`
+开始，每次只运行返回的游戏。方舟 MuMu #0 和少前 2 MuMu #1（自主循环）按各自实例和
+ADB 验证。终末地 CloudWeb 和蓝色星原 CloudShell 各查自己的窗口，已有可读窗口可复用；
+需要开窗而桌面不可用时先推进其他就绪游戏。全部剩余游戏都在等待时运行 `wait`，同一
+游戏日内等待恢复，不累计游戏尝试。`preflight` 仅预览同一选择，无需先关闭全部客户端。
+只关闭已核实的当前闲置目标。STOP、在跑的自动化和目标未决提交按现有门槛处理。
+结束前核对体力和每日活跃奖励，确认该客户端退出后 `record`，报告发送成功后 `reported`。
+已记录游戏当天不重跑，优先恢复原回执，禁止盲目重放。

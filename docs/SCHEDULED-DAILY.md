@@ -6,42 +6,46 @@ It does not replace the per-game MAA adapters or send chat messages. Use the sam
 explicit existing `MAA_RUNTIME_ROOT` and reviewed local `MAA_CONFIG_DIR` throughout.
 The ordered route and maximum three attempts are in `config.example/scheduled-daily.json`.
 
-## Preflight and serial handoff
+## Route selection and serial handoff
 
-1. Run `python -X utf8 scripts/scheduled_daily.py preflight`. It checks the
-   verified Windows desktop inventory and both dedicated MuMu instances. A PID,
-   isolated shell, or unknown desktop cannot establish a clear handoff.
-2. If occupied, inspect only the known target. Do not interrupt a battle,
-   current user interaction, a worker, a pending transaction, or a Blue rare
-   sighting. Review a fresh idle capture and dispatch a precise close:
+1. Start with `python -X utf8 scripts/scheduled_daily.py next`. Run the single
+   returned game plan, with its usual live evidence and authorization. An
+   existing dedicated client can be reused after its normal readiness check.
+   `preflight` is an optional preview of the same selection and does not reserve
+   a game. The batch does not close other clients before selecting a game.
+2. MuMu checks its configured instance and serial, using ADB for a running
+   Android guest. Each cloud game checks its own CloudShell and needs a readable
+   client frame to reuse it. Opening a new cloud window requires an active user
+   desktop. A cloud game that cannot proceed is listed in `waiting` while the
+   batch checks the other games. Reconcile existing game receipts before acting
+   on a reselected game. STOP and active automation workers still take precedence.
+3. If `next` returns `waiting` with no eligible game, run
+   `python -X utf8 scripts/scheduled_daily.py wait` in the same runtime. It polls
+   for a ready route, releases the batch lock between checks, and stops on STOP
+   or at the game-day boundary. Desktop readiness checks do not consume gameplay
+   attempts. If the waiting process itself is in a different user session,
+   rerun `next` from the restored desktop with the same runtime and config.
+4. Capture progress, remaining resource and reward dispositions before exiting.
+   Use the selected game's verified cleanup. To close a reviewed idle client,
+   use its own receipt and call
    `python -X utf8 scripts/scheduled_daily.py close-idle --game GAME --receipt REVIEW --reviewed-idle --execute`.
-   For MuMu use the sealed `mumu_guest.py` probe from the same focused game and VM;
-   for a cloud adapter use its current idle screenshot PNG. Endfield uses the
-   existing CloudWeb close; Blue uses its own exact CloudShell window. If needed,
-   close the other occupied targets first. Native PC instances, shared browser
-   windows, uncertain state and other workers are not force-closed. Restore or
-   hand off those blockers explicitly. Idle MaaEnd/launcher need not be killed.
-3. Recheck and run `python -X utf8 scripts/scheduled_daily.py next`. Execute only
-   the named game's plan and existing game-specific steps. Keep natural resource
-   and spending constraints. Reconcile ambiguous results before retrying: the
-   three-attempt limit is not permission to repeat a possibly accepted action.
-   If safe attempts are exhausted, use a blocked report. If its game cannot be
-   closed and verified, report the handoff blocker; do not start the next game.
-   Blue's separate manual checklist includes overworld egg hunting. Record the
-   checked areas, gaps, and confirmed pickups from manual play; without evidence,
-   report it as pending. See [the offline egg route checklist](AZUR-EGG-ROUTE.md).
-   It does not start a separate session or run a scan script.
-4. Capture the final progress, remaining resource, and reward dispositions
-   **before exiting**. For a complete run, prefer the game's verified cleanup.
-   For reviewed idle partial or blocked runs, use the narrow cleanup above.
-   Verify all managed titles are closed before recording.
-5. Create a local review JSON (below), citing real receipts/screenshots from the
-   current batch. Run `python -X utf8 scripts/scheduled_daily.py record --game GAME --receipt REPORT --execute`,
-   and send the returned Chinese report in the conversation immediately. Once
-   sending succeeds run `python -X utf8 scripts/scheduled_daily.py reported --game GAME --execute`.
-   A pending report is re-shown by `next`; do not run it again or relaunch that
-   game. After sending the fourth report and acknowledging it, `next` is done.
-   `status` reads the current game-day journal without launching anything.
+   For MuMu use the sealed `mumu_guest.py` probe from the same focused game and VM.
+   For a cloud adapter use its current idle screenshot PNG. Endfield uses the
+   existing CloudWeb close. Blue uses its exact CloudShell window. An active
+   battle, user interaction, pending transaction or rare sighting must be
+   reconciled under the target adapter's own rules before cleanup.
+5. When the selected client exit is verified, use
+   `python -X utf8 scripts/scheduled_daily.py record --game GAME --receipt REPORT --execute`
+   with the local review JSON below. Deliver the report, then acknowledge it
+   with `python -X utf8 scripts/scheduled_daily.py reported --game GAME --execute`.
+   `next` and `wait` return a pending report before selecting another game.
+   Each recorded game is excluded from further selection that game day, even
+   when an earlier game was deferred. `status` reads the current journal.
+
+Apply existing resource limits and the three-attempt limit to gameplay. Resolve
+ambiguous results before retrying. The Blue manual checklist includes overworld
+egg hunting. Record coverage, gaps and confirmed pickups, and report unchecked
+areas as pending. See [the offline egg route checklist](AZUR-EGG-ROUTE.md).
 
 ## Review example
 

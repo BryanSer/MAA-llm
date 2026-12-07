@@ -5,7 +5,7 @@ import sys
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import gf2_locked as gf
@@ -111,6 +111,23 @@ class LockedLifecycleTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.guest = FakeGuest(self.root)
+
+    def test_disconnected_session_is_allowed_only_for_guest_lifecycle(self):
+        raw = gf.c.create_string_buffer(struct.pack("<I4xIIi", 1, 1, 4, -1))
+
+        def query(_, sid, kind, buffer, length):
+            self.assertEqual((sid, kind), (1, 25))
+            gf.c.cast(buffer, gf.c.POINTER(gf.c.c_void_p))[0] = gf.c.addressof(raw)
+            gf.c.cast(length, gf.c.POINTER(gf.w.DWORD))[0] = len(raw)
+            return True
+
+        wts = Mock()
+        wts.WTSQuerySessionInformationW.side_effect = query
+        with patch.object(gf.c, "WinDLL", side_effect=[Mock(), wts, Mock(), wts], create=True), \
+             patch.object(gf, "process_session", return_value=1):
+            with self.assertRaisesRegex(Blocked, "session is unavailable"):
+                gf.host_session()
+            self.assertEqual(gf.guest_host_session(), {"id": 1, "connection_state": 4, "state": "disconnected"})
 
     @patch.object(gf, "record_frame", return_value={"probe": "frame.json"})
     def test_start_only_exact_dedicated_guest(self, _record):

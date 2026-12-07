@@ -416,26 +416,17 @@ def main(argv=None):
                 if live and not os.environ.get("MAA_RUNTIME_ROOT"):
                     raise ValueError("Use the existing MAA_RUNTIME_ROOT explicitly")
                 with (exclusive_lock(runtime_root()/"state"/"workflow-serial.lock") if live and a.game != "endfield" else nullcontext()):
-                    handoff = observe_handoff(a.game) if live and a.game != "endfield" else None
-                    if handoff is not None and handoff["status"] != "clear":
-                        code,result = 2,{"status":"blocked","game_action_performed":False,
-                                         "reason":handoff.get("reason") or
-                                         "Stop other dedicated games or assistants before switching: "
-                                         + ", ".join(handoff["conflicts"])}
-                    else:
-                        python = sys.executable
-                        if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
-                            from maa_source import checkout
-                            python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
-                        if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:
-                            from project_paths import install_path
-                            python = str(install_path("gf2") / "python/python.exe")
-                        if cmd[0] in {"endfield_cloud.py", "gf2_native.py","gf2_cycle.py"}:
-                            cmd.append("--workflow-output")
-                        code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
-                                             data["retry"],read_only)
-                    if handoff is not None:
-                        result["handoff"] = handoff
+                    python = sys.executable
+                    if a.game == "endfield" and (live or a.mode in {"reserve","reserve-transfer"}):
+                        from maa_source import checkout
+                        python = str(checkout("endfield") / ".venv-runtime/Scripts/python.exe")
+                    if cmd[:2] == ["mumu_guest.py","source-daily-reward"] or cmd[0] in {"gf2_native.py","gf2_cycle.py"}:
+                        from project_paths import install_path
+                        python = str(install_path("gf2") / "python/python.exe")
+                    if cmd[0] in {"endfield_cloud.py", "gf2_native.py","gf2_cycle.py"}:
+                        cmd.append("--workflow-output")
+                    code,result = invoke([python,"-B","-X","utf8",str(PROJECT/"scripts"/cmd[0]),*cmd[1:]],
+                                         data["retry"],read_only)
             result.update(game=a.game,step=a.step)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
         code,result = 2,{"status":"blocked","reason":str(exc)}

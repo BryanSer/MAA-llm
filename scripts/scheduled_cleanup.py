@@ -10,7 +10,7 @@ from runner import game_day
 
 def close_reviewed(root, game, review, hits):
     if game in ("arknights", "gf2"):
-        from gf2_locked import close_locked, host_session, vm_info
+        from gf2_locked import close_locked, guest_host_session, vm_info
         from mumu_guest import Guest, config
         from mumu_daily import gf2_daily_completion
         guest = Guest(root, game, config(game))
@@ -21,7 +21,7 @@ def close_reviewed(root, game, review, hits):
         if any(current[k] != expected[0][k] for k in ("pid", "created_timestamp")):
             raise ValueError("Dedicated emulator changed after inventory")
         require_execution(game)
-        return close_locked(guest, review, check=host_session,
+        return close_locked(guest, review, check=guest_host_session,
                             completion_check=gf2_daily_completion if game == "gf2" else None,
                             partial_reason="Reviewed idle guest; scheduled batch cleanup")
     if review.suffix.lower() != ".png":

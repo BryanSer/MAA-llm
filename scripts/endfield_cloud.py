@@ -879,11 +879,14 @@ def main(argv=None):
             verify("endfield")
             root = shared_root()
             require_execution("endfield", cloud_launch=a.action == "launch")
-            from workflow import observe_handoff
+            from scheduled_daily import check_cloud_launch, endfield_conflicts, inventories, target_inventory
             with exclusive_lock(root / "state/workflow-serial.lock"), exclusive_lock(root / "state/pipeline.lock"):
-                handoff = observe_handoff("endfield")
-                if handoff["status"] != "clear":
-                    raise RuntimeError("Game handoff is " + handoff["status"] + ": " + (handoff.get("reason") or str(handoff.get("conflicts", []))))
+                if (root / "STOP").exists():
+                    raise RuntimeError("STOP prevents CloudWeb actions")
+                host = inventories()
+                conflicts = endfield_conflicts(host)
+                if conflicts:
+                    raise RuntimeError("Endfield already has a conflicting client or worker: " + ", ".join(conflicts))
                 os.environ["MAAFW_BINARY_PATH"] = str(src / "deps/bin")
                 from maa.toolkit import Toolkit
                 Toolkit.init_option(str(root / "cache/endfield-cloud"))
@@ -892,6 +895,9 @@ def main(argv=None):
                     if existing:
                         report = {"status": "reused_cloud_window"}
                     else:
+                        if target_inventory("endfield", host):
+                            raise RuntimeError("An existing CloudWeb client is outside the verified window view")
+                        check_cloud_launch()
                         exe = shell_exe(src)
                         proc = subprocess.Popen([str(exe), "--user-data-dir", str(root / "cache/endfield-cloud/WebView2")],
                                                 cwd=src / "install")

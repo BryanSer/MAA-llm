@@ -1,4 +1,4 @@
-"""Supervised scheduled batch: require verified idle clients before any handoff."""
+"""Select one reachable game at a time for the supervised daily batch."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import time
 
 from project_paths import PROJECT, config_path, runtime_root
 from runner import atomic_json, exclusive_lock, game_day
@@ -31,9 +33,12 @@ CLOSE = {
 }
 HOST = {
     "endfield": "endfield", "maaend-cloud": "endfield", "go-service": "endfield",
-    "cpp-algo": "endfield", "azp-cloud": "azur", "blue-browser-window": "azur",
+    "cpp-algo": "endfield", "azp-cloud": "azur", "maaend": "endfield",
     "maa": "arknights", "managed-worker": "worker",
 }
+CLOUD_PROCESS = {"endfield": "maaend-cloud", "azur": "azp-cloud"}
+OBSERVATION_ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError,
+                      ImportError, subprocess.SubprocessError)
 
 
 def options():
@@ -48,8 +53,8 @@ def options():
     return data
 
 
-def inventories(session, shell_pid):
-    """Observe only; no command line, path or account information leaves the process."""
+def inventories():
+    """Observe host processes without requiring a window station or desktop shell."""
     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     guard = str(PROJECT / "scripts/game-worker-guard.ps1").replace("'", "''")
     root = str(runtime_root()).replace("'", "''")
@@ -57,16 +62,10 @@ def inventories(session, shell_pid):
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new()
 . '{guard}'
-$all=@(Get-Process)
-$shell=@($all | Where-Object {{ $_.Id -eq {shell_pid:d} -and $_.SessionId -eq {session:d} }})
-$cim=Get-CimInstance Win32_Process -Filter ('ProcessId='+{shell_pid:d})
-$owner=Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid
-if($shell.Count -ne 1 -or $owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {{ throw 'Cannot verify interactive desktop owner' }}
-$names=@('endfield','maaend-cloud','go-service','cpp-algo','azp-cloud','maa','maaend')
-$hits=@(foreach($p in $all) {{
+$names=@('endfield','maaend-cloud','go-service','cpp-algo','azp-cloud','maaend','maa')
+$hits=@(foreach($p in Get-Process) {{
   $name=$p.ProcessName.ToLowerInvariant()
   if($name -in $names) {{ @{{name=$name;pid=$p.Id;session=$p.SessionId}} }}
-  if($name -in @('chrome','msedge') -and $p.MainWindowTitle -like '*{chr(34013)+chr(33394)+chr(26143)+chr(21407)}*') {{ @{{name='blue-browser-window';pid=$p.Id;session=$p.SessionId}} }}
 }})
 $projectScripts=Split-Path -Parent '{guard}'
 foreach($p in Get-CimInstance Win32_Process) {{
@@ -74,7 +73,7 @@ foreach($p in Get-CimInstance Win32_Process) {{
   $cmd=$p.CommandLine
   $extended=$cmd -match '(?i)(?:[\\/]|\s)(?:azp|azur_[\w]+|endfield_cloud[\w]*|gf2_[\w]+|mumu_guest|workflow|mumu_daily)\.py(?:"|\s)' -and $cmd -match '(?:^|\s)--execute(?:\s|$)'
   $standard=(Test-DailyGameWorker -ProcessName $p.Name -CommandLine $cmd -ProjectRoot $projectScripts) -or (Test-DailyGameWorker -ProcessName $p.Name -CommandLine $cmd -ProjectRoot '{root}')
-  if($extended -or $standard -or ($p.SessionId -eq {session:d} -and -not $cmd)) {{ $hits+=@{{name='managed-worker';pid=$p.ProcessId;session=$p.SessionId}} }}
+  if($extended -or $standard) {{ $hits+=@{{name='managed-worker';pid=$p.ProcessId;session=$p.SessionId}} }}
 }}
 ConvertTo-Json -InputObject $hits -Compress
 """
@@ -83,59 +82,87 @@ ConvertTo-Json -InputObject $hits -Compress
                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=25)
     data = json.loads(raw.stdout)
     if not isinstance(data, list) or any(
-            r.get("name") not in {*HOST, "maaend"} or type(r.get("pid")) is not int
+            r.get("name") not in HOST or type(r.get("pid")) is not int
             or type(r.get("session")) is not int for r in data):
         raise ValueError("Unexpected desktop inventory")
-    return data
+    return [{**row, "game": HOST[row["name"]]} for row in data]
 
 
-def guest_inventory():
+def guest_inventory(game, *, check_adb=False):
     from gf2_locked import vm_info
     from mumu_guest import Guest, config
-    rows = []
-    for game, (_, index) in zip(ORDER[:2], ROUTES[:2]):
-        cfg = config(game)
-        if cfg["vm_index"] != index:
-            raise ValueError("Configured MuMu guest no longer matches scheduled instance")
-        vm = vm_info(Guest(runtime_root(), game, cfg))
-        if any(type(vm.get(key)) is not bool for key in ("is_android_started", "is_process_started")):
-            raise ValueError("MuMu omitted instance/process state")
-        if (vm["is_android_started"] and
-                (not vm["is_process_started"] or f'{vm.get("adb_host_ip")}:{vm.get("adb_port")}' != cfg["serial"])):
-            raise ValueError("MuMu Android and process state or serial disagree")
-        if vm["is_process_started"]:
-            if type(vm.get("pid")) is not int or vm["pid"] <= 0:
-                raise ValueError("Missing dedicated MuMu process identity")
-            rows.append({"name": f"mumu-vm-{index}", "game": game, "vm_index": index, "pid": vm["pid"],
-                         "created_timestamp": vm["created_timestamp"], "serial": cfg["serial"]})
-    return rows
+    index = ROUTES[ORDER.index(game)][1]
+    cfg = config(game)
+    if cfg["vm_index"] != index:
+        raise ValueError("Configured MuMu guest no longer matches scheduled instance")
+    guest = Guest(runtime_root(), game, cfg)
+    vm = vm_info(guest)
+    if vm["is_android_started"] and (not vm["is_process_started"] or
+            f'{vm.get("adb_host_ip")}:{vm.get("adb_port")}' != cfg["serial"]):
+        raise ValueError("MuMu Android and process state or serial disagree")
+    if not vm["is_process_started"]:
+        if check_adb:
+            from gf2_locked import guest_host_session
+            guest_host_session()
+        return []
+    if type(vm.get("pid")) is not int or vm["pid"] <= 0:
+        raise ValueError("Missing dedicated MuMu process identity")
+    if check_adb and vm["is_android_started"] and guest.adb("get-state").strip() != b"device":
+        raise RuntimeError("The dedicated Android ADB connection is not ready")
+    return [{"name": f"mumu-vm-{index}", "game": game, "vm_index": index, "pid": vm["pid"],
+             "created_timestamp": vm["created_timestamp"], "serial": cfg["serial"]}]
 
 
-def preflight(sessions=None, enumerate_host=inventories, guests=guest_inventory, idle=None):
-    from workflow import cloud_windows_sessions, maaend_idle
-    sessions = sessions or cloud_windows_sessions
+def endfield_conflicts(rows, idle=None):
+    from workflow import maaend_idle
     idle = idle or maaend_idle
-    try:
-        session, caller, shell = sessions()
-        if session in (0, 0xffffffff) or caller != session or not shell:
-            raise ValueError("Cannot verify the interactive desktop session")
-        rows = guests()
-        for hit in enumerate_host(session, shell):
-            name = hit["name"]
-            if name == "maaend":
-                try:
-                    if hit["session"] == session and idle(hit["pid"]) is True:
-                        continue
-                except (ValueError, RuntimeError, OSError, KeyError, subprocess.SubprocessError):
-                    pass
-            rows.append({**hit, "game": HOST.get(name, "endfield")})
-        if sessions() != (session, caller, shell):
-            raise ValueError("Desktop changed during inventory")
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError,
-            ImportError, subprocess.SubprocessError) as exc:
-        return {"status": "unverified", "reason": str(exc)}
-    return {"status": "occupied" if rows else "clear", "occupancy": rows,
-            "close_routes": {g: CLOSE[g] for g in ORDER if any(r["game"] == g for r in rows)}}
+    conflicts = []
+    for row in rows:
+        if row["game"] != "endfield" or row["name"] == "maaend-cloud":
+            continue
+        if row["name"] == "maaend":
+            try:
+                if idle(row["pid"]) is True:
+                    continue
+            except OBSERVATION_ERRORS:
+                pass
+        conflicts.append(row["name"])
+    return sorted(set(conflicts))
+
+
+def target_inventory(game, host, guests=guest_inventory):
+    if game in ORDER[:2]:
+        return guests(game)
+    return [row for row in host if row["name"] == CLOUD_PROCESS[game]]
+
+
+def check_cloud_launch():
+    from workflow import active_wts_desktops, cloud_windows_sessions, windows_game_processes
+    target, caller, shell = cloud_windows_sessions()
+    if not shell or target in (0, 0xffffffff) or target != caller or not any(
+            sid == caller for sid, _ in active_wts_desktops()):
+        raise RuntimeError("An active user desktop is required to open a new cloud window")
+    if windows_game_processes(target, shell, cloud=True)["ShellVisible"] is not True:
+        raise RuntimeError("The active desktop shell is outside this process's window view")
+
+
+def route_ready(game, host, *, guests=None, launch=check_cloud_launch, window=None):
+    if game == "arknights" and any(row["name"] == "maa" for row in host):
+        raise RuntimeError("Check the existing Arknights MAA assistant before running a second controller")
+    if guests is None:
+        from functools import partial
+        guests = partial(guest_inventory, check_adb=True)
+    if window is None:
+        from scheduled_window_probe import check_window as window
+    hits = target_inventory(game, host, guests)
+    if game in CLOUD_PROCESS:
+        if game == "endfield" and (conflicts := endfield_conflicts(host)):
+            raise RuntimeError("Endfield already has a conflicting client or worker: " + ", ".join(conflicts))
+        if not hits:
+            launch()
+        elif len(hits) != 1 or not window(game, hits[0]["pid"]):
+            raise RuntimeError("The dedicated cloud window has no verifiable current frame")
+    return hits
 
 
 def read(path):
@@ -228,14 +255,14 @@ def report(label, evidence):
             f'每日活跃奖励：{rewards[activity["status"]]}（{activity["detail"]}）\n游戏：已核实退出')
 
 
-def step(args, root, policy, *, observe=preflight, clock=None, cleanup=None):
-    if args.action == "preflight":
-        result = observe()
-        return result, 0 if result["status"] == "clear" else 2
+def step(args, root, policy, *, observe=inventories, ready=route_ready, targets=target_inventory,
+         clock=None, expected_day=None, cleanup=None):
     if not os.environ.get("MAA_RUNTIME_ROOT"):
         raise ValueError("Set an explicit MAA_RUNTIME_ROOT before coordinating the batch")
     now = clock or dt.datetime.now(dt.timezone.utc)
     day = game_day(now)
+    if expected_day is not None and day != expected_day:
+        return {"status": "game_day_changed", "game_day": expected_day}, 2
     state = root / "state" / "scheduled-daily" / (day + ".json")
     if args.action == "status":
         return (read(state) if state.exists() else {"game_day": day, "results": {}}), 0
@@ -248,68 +275,87 @@ def step(args, root, policy, *, observe=preflight, clock=None, cleanup=None):
             review = local_file(root, args.receipt)
             if not 0 < review.stat().st_size <= 20 * 1024 * 1024:
                 raise ValueError("Invalid size for idle review")
-            observed = observe()
-            if observed["status"] not in ("occupied", "clear"):
-                return {"status": "handoff_blocked", "preflight": observed}, 2
-            rows = observed["occupancy"]
-            hits = [r for r in rows if r["game"] == args.game]
-            if any(r["game"] == "worker" for r in rows) or (root / "STOP").exists():
+            host = observe()
+            hits = targets(args.game, host)
+            if any(row["game"] == "worker" for row in host) or (root / "STOP").exists():
                 raise ValueError("An active automation worker or STOP blocks reviewed cleanup")
             if not hits:
-                return {"status": "already_closed", "game": args.game, "preflight": observed}, 0
+                return {"status": "already_closed", "game": args.game}, 0
             if cleanup is None:
                 from scheduled_cleanup import close_reviewed as cleanup
             detail = cleanup(root, args.game, review, hits)
-            observed = observe()
-            closed = observed["status"] in ("occupied", "clear") and not any(
-                r["game"] in (args.game, "worker") for r in observed["occupancy"])
+            try:
+                closed = not targets(args.game, observe())
+            except OBSERVATION_ERRORS:
+                closed = False
             return {"status": "closed" if closed else "close_unverified", "detail": detail,
-                    "game": args.game, "preflight": observed}, 0 if closed else 2
+                    "game": args.game}, 0 if closed else 2
         data = read(state) if state.exists() else {"game_day": day, "results": {}}
         results = data["results"]
-        idx = len(results)
-        if data["game_day"] != day or tuple(results) != ORDER[:idx]:
-            raise ValueError("Invalid batch journal order")
+        selected = data.get("selected")
+        if (data["game_day"] != day or not set(results).issubset(ORDER) or
+                (selected is not None and (selected not in ORDER or selected in results))):
+            raise ValueError("Invalid batch journal")
         pending = next((g for g, r in results.items() if not r["reported"]), None)
-        game = ORDER[idx] if idx < len(ORDER) else None
         if args.action == "reported":
             if not args.execute or not pending or pending != args.game:
                 raise ValueError("Only acknowledge the pending report after confirmed delivery")
             results[pending]["reported"] = True
             atomic_json(state, data)
             return {"status": "report_acknowledged", "game": pending}, 0
-        if pending and args.action == "next":
-            return {"status": "report_pending", "game": pending, "report": results[pending]["report"]}, 0
-        if pending or not game:
-            if args.action == "next":
+        if args.action in ("preflight", "next", "wait"):
+            if pending:
+                return {"status": "report_pending", "game": pending, "report": results[pending]["report"]}, 0
+            remaining = [game for game in ORDER if game not in results]
+            if not remaining:
                 return {"status": "batch_complete"}, 0
-            raise ValueError("Pending report or no game to record")
-        observed = observe()
-        if observed["status"] != "clear":
-            return {"status": "handoff_blocked", "preflight": observed}, 2
+            host = observe()
+            if any(row["game"] == "worker" for row in host):
+                return {"status": "waiting", "reason": "A managed automation worker is still running"}, 2
+            if selected:
+                remaining.remove(selected)
+                remaining.insert(0, selected)
+            waiting = {}
+            for game in remaining:
+                try:
+                    hits = ready(game, host)
+                except OBSERVATION_ERRORS as exc:
+                    waiting[game] = str(exc)
+                    continue
+                if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
+                    raise ValueError("STOP or game-day change during inventory; do not proceed")
+                if args.action != "preflight" and selected != game:
+                    data["selected"] = game
+                    atomic_json(state, data)
+                result = {"status": "ready", **policy["games"][ORDER.index(game)],
+                          "attempt_limit": policy["max_attempts"], "plan": PLAN[game],
+                          "close_route": CLOSE[game], "existing_client": hits, "waiting": waiting}
+                if game in MANUAL_CHECKLIST:
+                    result["manual_checklist"] = list(MANUAL_CHECKLIST[game])
+                return result, 0
+            return {"status": "waiting", "waiting": waiting}, 2
+        if pending or not selected or not args.execute or args.game != selected or not args.receipt:
+            raise ValueError("Record only the selected game using --receipt and --execute after any pending report")
+        game = selected
+        host = observe()
+        if (hits := targets(game, host)) or any(row["game"] == "worker" for row in host):
+            return {"status": "handoff_blocked", "game": game, "occupancy": hits}, 2
         if (root / "STOP").exists() or game_day(clock or dt.datetime.now(dt.timezone.utc)) != day:
             raise ValueError("STOP or game-day change during inventory; do not proceed")
-        if args.action == "next":
-            ready = {"status": "ready", **policy["games"][idx], "attempt_limit": policy["max_attempts"],
-                     "plan": PLAN[game], "close_route": CLOSE[game]}
-            if game in MANUAL_CHECKLIST:
-                ready["manual_checklist"] = list(MANUAL_CHECKLIST[game])
-            return ready, 0
-        if not args.execute or args.game != game or not args.receipt:
-            raise ValueError("Record only the expected game using --receipt and --execute")
         review = local_file(root, args.receipt)
         if review.suffix.lower() != ".json" or not 0 < review.stat().st_size <= 64 * 1024:
             raise ValueError("Report review must be a local JSON file up to 64 KiB")
         evidence = facts(root, read(review), game, day, now, policy["max_attempts"])
         results[game] = {"reported": False, "evidence": evidence,
-                         "report": report(policy["games"][idx]["label"], evidence)}
+                         "report": report(policy["games"][ORDER.index(game)]["label"], evidence)}
+        data.pop("selected")
         atomic_json(state, data)
         return {"status": "report_pending", "game": game, "report": results[game]["report"]}, 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("preflight", "status", "next", "record", "reported", "close-idle"))
+    parser.add_argument("action", choices=("preflight", "status", "next", "wait", "record", "reported", "close-idle"))
     parser.add_argument("--game", choices=ORDER)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--execute", action="store_true")
@@ -322,8 +368,14 @@ def main(argv=None):
             raise ValueError("--reviewed-idle is for close-idle only")
         if args.action == "reported" and args.receipt:
             raise ValueError("reported only acknowledges delivery")
-        result, code = step(args, runtime_root(), options())
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, ImportError, subprocess.SubprocessError) as exc:
+        root, policy = runtime_root(), options()
+        expected_day = game_day() if args.action == "wait" else None
+        while True:
+            result, code = step(args, root, policy, expected_day=expected_day)
+            if args.action != "wait" or result["status"] != "waiting":
+                break
+            time.sleep(30)
+    except OBSERVATION_ERRORS as exc:
         result, code = {"status": "blocked", "reason": str(exc)}, 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return code

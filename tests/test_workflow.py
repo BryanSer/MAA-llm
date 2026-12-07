@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -102,6 +103,16 @@ class WorkflowTest(unittest.TestCase):
     def test_gf2_ledger_does_not_turn_into_game_action(self):
         with self.assertRaisesRegex(ValueError,"reviewed guest operation"):
             w.step_command("gf2", {"id":"tea","adapter":"gf2-ledger"}, argparse.Namespace(), "execute")
+
+    def test_live_gf2_delegates_to_guest_route_without_host_desktop(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"MAA_RUNTIME_ROOT": temp}), \
+             patch("project_paths.install_path", return_value=Path(temp)), \
+             patch.object(w, "observe_handoff", side_effect=AssertionError("Host desktop gate")), \
+             patch.object(w, "invoke", return_value=(0, {"status": "guest_frame_verified"})) as invoke, \
+             patch("builtins.print"):
+            self.assertEqual(w.main(["step", "--game", "gf2", "--step", "autonomous-cycle", "--mode", "execute",
+                                     "--reviewed-settings", "--config", str(self.path)]), 0)
+        self.assertEqual(Path(invoke.call_args.args[0][4]).name, "gf2_cycle.py")
 
     def test_wrong_shell_cannot_treat_empty_process_list_as_clear(self):
         def enumerate_processes(session, shell_pid):

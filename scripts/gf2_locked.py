@@ -26,7 +26,7 @@ def process_session(pid):
     return sid.value
 
 
-def host_session():
+def host_session(*, allow_disconnected=False):
     """Read WTS SessionFlags in the same normal Windows session as this process."""
     need(hasattr(c, "WinDLL"), "Windows WTS session state is unavailable")
     k, t = c.WinDLL("kernel32"), c.WinDLL("wtsapi32")
@@ -43,11 +43,17 @@ def host_session():
         need(size.value >= 20 and bool(buf.value), "incomplete WTSInfoEx")
         import struct
         level, sid, connection, flags = struct.unpack("<I4xIIi", c.string_at(buf, 20))
+        if allow_disconnected and level == 1 and sid == session_id and connection == 4:
+            return {"id": sid, "connection_state": connection, "state": "disconnected"}
         need(level == 1 and sid == session_id and flags in (0,1) and connection == 0,
              "Interactive Windows session is unavailable")
         return {"id": sid, "connection_state": connection, "state": "locked" if flags == 0 else "unlocked"}
     finally:
         t.WTSFreeMemory(buf)
+
+def guest_host_session():
+    return host_session(allow_disconnected=True)
+
 
 def locked_session():
     current = host_session()
@@ -57,8 +63,9 @@ def locked_session():
 
 def same_session(check, expected):
     state = check()
-    need(state["state"] in ("locked","unlocked") and state["state"] == expected["state"]
-         and state["id"] == expected["id"], "original Windows session changed")
+    # The selected check enforces the lifecycle's allowed connection states.
+    # Loopback ADB remains bound to the same guest across a desktop reconnect.
+    need(state["id"] == expected["id"], "original Windows session changed")
     return {**state, "observed_at": utcnow().isoformat()}
 
 
@@ -272,7 +279,7 @@ def main(argv=None):
         else:
             require_execution("gf2")
             guest = Guest(ROOT, "gf2", config("gf2"))
-            check = host_session if a.action.endswith("-guest") else locked_session
+            check = guest_host_session if a.action.endswith("-guest") else locked_session
             if a.action == "enter-title":
                 result = enter_title(guest)
             elif a.action == "enter-commission":

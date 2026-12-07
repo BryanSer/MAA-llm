@@ -13,7 +13,6 @@ import scheduled_daily as batch
 
 NOW = dt.datetime.now(dt.timezone.utc)
 DAY = batch.game_day(NOW)
-CLEAR = {"status": "clear", "occupancy": []}
 GAMES = [{"game": key, "label": key} for key in batch.ORDER]
 POLICY = {"games": GAMES, "max_attempts": 3}
 
@@ -30,10 +29,16 @@ class ScheduledDailyTests(unittest.TestCase):
         proof.write_text('{"observed":true}', encoding="utf-8")
         os.utime(proof, (NOW.timestamp(), NOW.timestamp()))
 
-    def step(self, action, game=None, receipt=None, execute=False, reviewed_idle=False, observed=CLEAR, cleanup=None):
+    def step(self, action, game=None, receipt=None, execute=False, reviewed_idle=False, observed=(), cleanup=None,
+             ready=None):
         args = argparse.Namespace(action=action, game=game, receipt=receipt, execute=execute,
                                   reviewed_idle=reviewed_idle)
-        return batch.step(args, self.root, POLICY, observe=lambda: observed, clock=NOW, cleanup=cleanup)
+        return batch.step(args, self.root, POLICY, observe=lambda: observed, clock=NOW, cleanup=cleanup,
+                          ready=ready or self.targets, targets=self.targets)
+
+    @staticmethod
+    def targets(game, host):
+        return [row for row in host if row["game"] == game]
 
     def review(self, game, **kwargs):
         data = {"schema": 1, "game": game, "game_day": DAY, "reviewed_at": NOW.isoformat(), "status": "complete",
@@ -55,9 +60,9 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.assertNotIn("manual_checklist", ready)
             self.review(game)
             blocked = self.step("record", game, "report.json", True,
-                                observed={"status": "occupied", "occupancy": [{"game": game}]})
+                                observed=[{"game": game}])
             self.assertEqual(blocked[0]["status"], "handoff_blocked")
-            with self.assertRaisesRegex(ValueError, "expected game"):
+            with self.assertRaisesRegex(ValueError, "selected game"):
                 self.step("record", "not-current", "report.json", True)
             recorded = self.step("record", game, "report.json", True)[0]
             self.assertEqual(recorded["status"], "report_pending")
@@ -67,6 +72,7 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertEqual(self.step("next")[0]["status"], "batch_complete")
 
     def test_incomplete_missing_measurements_not_misrepresented(self):
+        self.step("next")
         self.review("arknights", stamina={"remaining": None, "unit": "理智"})
         with self.assertRaisesRegex(ValueError, "Complete requires"):
             self.step("record", "arknights", "report.json", True)
@@ -77,6 +83,7 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertIn("未领齐", output)
 
     def test_blocked_requires_attempt_limit_and_unknown_remains_unknown(self):
+        self.step("next")
         kw = {"status": "blocked", "actions": [], "activity_rewards": {"status": "unknown", "detail": "login"},
               "stamina": {"remaining": None, "unit": "体力"}}
         self.review("arknights", **kw)
@@ -86,6 +93,7 @@ class ScheduledDailyTests(unittest.TestCase):
         self.assertIn("3 次尝试", self.step("record", "arknights", "report.json", True)[0]["report"])
 
     def test_rejects_wrong_day_and_unsafe_path(self):
+        self.step("next")
         self.review("arknights", game_day="2020-01-01")
         with self.assertRaisesRegex(ValueError, "identity/game day"):
             self.step("record", "arknights", "report.json", True)
@@ -95,6 +103,7 @@ class ScheduledDailyTests(unittest.TestCase):
                 self.step("record", "arknights", "report.json", True)
 
     def test_old_artifact_cannot_pass_current_review(self):
+        self.step("next")
         self.review("arknights")
         yesterday = (NOW - dt.timedelta(days=1)).timestamp()
         os.utime(self.root / "proof.json", (yesterday, yesterday))
@@ -104,7 +113,7 @@ class ScheduledDailyTests(unittest.TestCase):
     def test_stop_and_worker_prevent_even_reviewed_close(self):
         action = lambda *_: self.fail("unexpected close")
         args = ("close-idle", "gf2", "proof.json", True, True)
-        rows = {"status": "occupied", "occupancy": [{"game": "gf2"}, {"game": "worker"}]}
+        rows = [{"game": "gf2"}, {"game": "worker"}]
         with self.assertRaisesRegex(ValueError, "active automation worker"):
             self.step(*args, observed=rows, cleanup=action)
         (self.root / "STOP").touch()
@@ -112,8 +121,8 @@ class ScheduledDailyTests(unittest.TestCase):
             self.step(*args, cleanup=action)
 
     def test_close_only_selected_target_and_check_it_disappeared(self):
-        occupied = {"status": "occupied", "occupancy": [{"game": "gf2"}, {"game": "azur"}]}
-        after = {"status": "occupied", "occupancy": [{"game": "azur"}]}
+        occupied = [{"game": "gf2"}, {"game": "azur"}]
+        after = [{"game": "azur"}]
         observations = iter([occupied, after])
         args = argparse.Namespace(action="close-idle", game="gf2", execute=True,
                                   reviewed_idle=True, receipt="proof.json")
@@ -121,20 +130,73 @@ class ScheduledDailyTests(unittest.TestCase):
             self.assertEqual(call, (self.root, "gf2", self.root / "proof.json", [{"game": "gf2"}]))
             return {"status": "guest_stopped"}
         result, code = batch.step(args, self.root, POLICY, observe=lambda: next(observations),
-                                  clock=NOW, cleanup=perform)
+                                  clock=NOW, cleanup=perform, targets=self.targets)
         self.assertEqual((result["status"], code), ("closed", 0))
         unconfirmed, code = self.step("close-idle", "gf2", "proof.json", True, True,
                                       observed=occupied, cleanup=perform)
         self.assertEqual((unconfirmed["status"], code), ("close_unverified", 2))
 
-    def test_inventory_fails_closed_and_ignores_only_verified_idle_maaend(self):
-        empty = lambda *_: []
-        self.assertEqual(batch.preflight(lambda: (1, 2, 3), empty, empty)["status"], "unverified")
-        hit = lambda *_: [{"name": "maaend", "pid": 321, "session": 1}]
-        self.assertEqual(batch.preflight(lambda: (1, 1, 3), hit, empty, lambda _: True)["status"], "clear")
-        self.assertEqual(batch.preflight(lambda: (1, 1, 3), hit, empty, lambda _: False)["status"], "occupied")
-        sessions = iter([(1, 1, 3), (1, 1, 4)])
-        self.assertEqual(batch.preflight(lambda: next(sessions), empty, empty)["status"], "unverified")
+    def test_endfield_conflicts_scope_and_idle_check(self):
+        host = [{"game": "endfield", "name": "maaend", "pid": 321},
+                {"game": "azur", "name": "azp-cloud", "pid": 654}]
+        self.assertEqual(batch.endfield_conflicts(host, lambda _: True), [])
+        self.assertEqual(batch.endfield_conflicts(host, lambda _: False), ["maaend"])
+
+    def test_adb_and_existing_cloud_window_progress_without_a_desktop(self):
+        connected = False
+        window_calls = []
+        host = [{"game": "azur", "name": "azp-cloud", "pid": 654}]
+
+        def launch():
+            if not connected:
+                raise RuntimeError("RDP disconnected")
+
+        def window(game, pid):
+            window_calls.append((game, pid))
+            return True
+
+        def ready(game, rows):
+            return batch.route_ready(game, rows, guests=lambda _: [], launch=launch, window=window)
+
+        for game in ("arknights", "gf2", "azur"):
+            selected, code = self.step("next", observed=host, ready=ready)
+            self.assertEqual((selected["game"], code), (game, 0))
+            if game == "azur":
+                self.assertEqual(selected["waiting"], {"endfield": "RDP disconnected"})
+            else:
+                self.assertEqual(window_calls, [])
+            self.review(game)
+            occupied = host if game != "azur" else []
+            self.assertEqual(self.step("record", game, "report.json", True, observed=occupied)[1], 0)
+            self.step("reported", game, execute=True)
+
+        self.assertEqual(window_calls, [("azur", 654)])
+        waiting, code = self.step("next", ready=ready)
+        self.assertEqual((waiting["status"], waiting["waiting"], code),
+                         ("waiting", {"endfield": "RDP disconnected"}, 2))
+        connected = True
+        self.assertEqual(self.step("wait", ready=ready)[0]["game"], "endfield")
+        self.assertEqual(tuple(self.step("status")[0]["results"]), ("arknights", "gf2", "azur"))
+
+    def test_unusable_cloud_window_waits_without_launching_another_instance(self):
+        host = [{"game": "endfield", "name": "maaend-cloud", "pid": 321}]
+        with self.assertRaisesRegex(RuntimeError, "no verifiable current frame"):
+            batch.route_ready("endfield", host, window=lambda *_: False,
+                              launch=lambda: self.fail("Duplicate cloud window launch"))
+
+    def test_wait_checks_again_and_stops_on_game_day_rollover(self):
+        waiting = ({"status": "waiting", "waiting": {"endfield": "RDP disconnected"}}, 2)
+        expired = ({"status": "game_day_changed", "game_day": DAY}, 2)
+        with patch.object(batch, "options", return_value=POLICY), patch.object(batch, "game_day", return_value=DAY), \
+             patch.object(batch, "step", side_effect=[waiting, expired]) as step, \
+             patch.object(batch.time, "sleep") as delay, patch("builtins.print"):
+            self.assertEqual(batch.main(["wait"]), 2)
+        delay.assert_called_once_with(30)
+        self.assertTrue(all(call.kwargs == {"expected_day": DAY} for call in step.call_args_list))
+        args = argparse.Namespace(action="wait")
+        result, _ = batch.step(args, self.root, POLICY, clock=NOW, expected_day="2020-01-01",
+                               observe=lambda: self.fail("No cross-day observation"))
+        self.assertEqual(result["status"], "game_day_changed")
 
     def test_cli_entry_rejects_execute_flag_on_preview(self):
         with patch("builtins.print") as print_result:
